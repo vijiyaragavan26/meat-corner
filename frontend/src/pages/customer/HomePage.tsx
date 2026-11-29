@@ -479,6 +479,51 @@ export const HomePage: React.FC = () => {
               </p>
             </div>
           </div>
+
+          {/* Visual Catalogue Feature Banner */}
+          <div className="mt-10 bg-gradient-to-r from-brand-900 via-red-950 to-charcoal rounded-3xl p-6 sm:p-8 text-white relative overflow-hidden shadow-xl border border-white/10 flex flex-col md:flex-row items-center justify-between gap-6">
+            <div className="space-y-3 max-w-xl text-center md:text-left">
+              <div className="inline-flex items-center space-x-2 bg-amber-400/20 text-amber-300 px-3.5 py-1 rounded-full text-xs font-black border border-amber-400/30">
+                <span>⭐ OFFICIAL MEAT CORNER BUTCHERY GUIDE</span>
+              </div>
+              <h3 className="text-2xl sm:text-3xl font-black text-white">
+                Explore Our 100+ Chicken Cuts Visual Catalogue
+              </h3>
+              <p className="text-xs sm:text-sm text-gray-300 leading-relaxed font-normal">
+                From restaurant-style lollipops to diet breast strips and rich village broth bones — view the complete visual cutting brochure with portions, cooking styles, and master butcher charts.
+              </p>
+              <div className="pt-2">
+                <Link
+                  to="/cuts"
+                  className="inline-flex items-center space-x-2 bg-white text-charcoal hover:bg-amber-300 font-black text-xs sm:text-sm px-6 py-3.5 rounded-2xl shadow-lg transition-all"
+                >
+                  <span>Open Full Visual Cut Catalogue (100+ Cuts)</span>
+                  <ArrowRight className="w-4 h-4 text-brand-700" />
+                </Link>
+              </div>
+            </div>
+
+            {/* Visual Poster Thumbnails */}
+            <Link
+              to="/cuts"
+              className="group relative shrink-0 flex items-center -space-x-8 sm:-space-x-12 hover:scale-105 transition-transform duration-300"
+            >
+              <div className="w-36 sm:w-44 aspect-[3/4] rounded-2xl overflow-hidden shadow-2xl border-2 border-white/40 -rotate-6 group-hover:-rotate-12 transition-transform duration-300">
+                <img
+                  src="/catalogue/chicken_cutting_catalogue_page1.jpg"
+                  alt="Chicken Cutting Catalogue Page 1"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="w-36 sm:w-44 aspect-[3/4] rounded-2xl overflow-hidden shadow-2xl border-2 border-white/40 rotate-6 group-hover:rotate-12 transition-transform duration-300 z-10">
+                <img
+                  src="/catalogue/chicken_cutting_catalogue_page2.jpg"
+                  alt="Chicken Cutting Catalogue Page 2"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            </Link>
+          </div>
         </div>
       </section>
 

@@ -22,8 +22,30 @@ export interface ChickenCutCategory {
   color: string;
   badgeBg: string;
   icon: string;
+  categoryImage?: string;
   cuts: ChickenCut[];
 }
+
+export const CATALOGUE_POSTERS = [
+  {
+    id: 'page1',
+    pageNumber: 1,
+    title: 'Complete Chicken Cutting Catalogue',
+    tamilTitle: 'முழுமையான சிக்கன் வெட்டு அட்டவணை',
+    subtitle: '10 Core Butchery Categories & Master Cutting Guide',
+    image: '/catalogue/chicken_cutting_catalogue_page1.jpg',
+    hiresImage: '/catalogue/chicken_cutting_catalogue_page1.png',
+  },
+  {
+    id: 'page2',
+    pageNumber: 2,
+    title: 'All Chicken Cutting Varieties Chart (1 - 63)',
+    tamilTitle: 'அனைத்து சிக்கன் வெட்டு வகைகள் விளக்கப்படம் (1 - 63)',
+    subtitle: 'Full 63 Butchery Varieties Chart with Cooking Recommendations',
+    image: '/catalogue/chicken_cutting_catalogue_page2.jpg',
+    hiresImage: '/catalogue/chicken_cutting_catalogue_page2.png',
+  }
+];
 
 export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
   {
@@ -35,6 +57,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-red-600',
     badgeBg: 'bg-red-50 text-red-700',
     icon: '🍗',
+    categoryImage: '/catalogue/categories/cat_1_regular_cuts.jpg',
     cuts: [
       {
         id: 'whole-chicken',
@@ -187,6 +210,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-rose-600',
     badgeBg: 'bg-rose-50 text-rose-700',
     icon: '🥩',
+    categoryImage: '/catalogue/categories/cat_2_boneless_chicken.jpg',
     cuts: [
       {
         id: 'boneless-cubes',
@@ -339,6 +363,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-amber-600',
     badgeBg: 'bg-amber-50 text-amber-700',
     icon: '🍗',
+    categoryImage: '/catalogue/categories/cat_3_leg_cuts.jpg',
     cuts: [
       {
         id: 'whole-leg',
@@ -421,6 +446,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-emerald-600',
     badgeBg: 'bg-emerald-50 text-emerald-700',
     icon: '🥩',
+    categoryImage: '/catalogue/categories/cat_4_breast_cuts.jpg',
     cuts: [
       {
         id: 'whole-breast-bone-in',
@@ -503,6 +529,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-orange-600',
     badgeBg: 'bg-orange-50 text-orange-700',
     icon: '🍗',
+    categoryImage: '/catalogue/categories/cat_5_wing_cuts.jpg',
     cuts: [
       {
         id: 'whole-wings',
@@ -585,6 +612,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-purple-600',
     badgeBg: 'bg-purple-50 text-purple-700',
     icon: '👨‍🍳',
+    categoryImage: '/catalogue/categories/cat_6_restaurant_cuts.jpg',
     cuts: [
       {
         id: 'chicken-lollipop',
@@ -737,6 +765,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-red-800',
     badgeBg: 'bg-red-50 text-red-900',
     icon: '🫀',
+    categoryImage: '/catalogue/categories/cat_7_chicken_organs.jpg',
     cuts: [
       {
         id: 'chicken-liver',
@@ -791,6 +820,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-yellow-700',
     badgeBg: 'bg-yellow-50 text-yellow-800',
     icon: '🍲',
+    categoryImage: '/catalogue/categories/cat_8_other_chicken_parts.jpg',
     cuts: [
       {
         id: 'chicken-neck',
@@ -859,6 +889,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-blue-600',
     badgeBg: 'bg-blue-50 text-blue-700',
     icon: '🌍',
+    categoryImage: '/catalogue/categories/cat_9_international_cuts.jpg',
     cuts: [
       {
         id: 'spatchcock',
@@ -941,6 +972,7 @@ export const CHICKEN_CUT_CATEGORIES: ChickenCutCategory[] = [
     color: 'border-teal-600',
     badgeBg: 'bg-teal-50 text-teal-700',
     icon: '📏',
+    categoryImage: '/catalogue/categories/cat_10_size_based_cuts.jpg',
     cuts: [
       {
         id: 'mini-pieces',

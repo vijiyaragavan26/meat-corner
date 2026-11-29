@@ -9,12 +9,19 @@ import {
   Flame,
   Clock,
   Layers,
-  HeartHandshake
+  HeartHandshake,
+  Eye,
+  Maximize2,
+  X,
+  Download,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
 import {
   CHICKEN_CUT_CATEGORIES,
   TOTAL_CUTS_COUNT,
-  ChickenCut
+  ChickenCut,
+  CATALOGUE_POSTERS
 } from '../../data/chickenCutsData';
 
 export const ChickenCutsPage: React.FC = () => {
@@ -22,6 +29,16 @@ export const ChickenCutsPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<number | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBoneFilter, setSelectedBoneFilter] = useState<'ALL' | 'Bone-in' | 'Boneless' | 'Organ'>('ALL');
+
+  // Modal Lightbox state for Catalogue Posters & Category Cards
+  const [modalImage, setModalImage] = useState<{
+    src: string;
+    title: string;
+    subtitle?: string;
+    isPosters?: boolean;
+    activePage?: number;
+  } | null>(null);
+  const [modalZoom, setModalZoom] = useState(1);
 
   // Filter cuts by category, search query, and bone type
   const filteredCategories = useMemo(() => {
@@ -119,8 +136,89 @@ export const ChickenCutsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. Interactive Search & Filter Controls */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-6 relative z-20">
+      {/* 2. Official Visual Cut Posters & Brochure Showcase */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-6 relative z-20 mb-8">
+        <div className="bg-white rounded-3xl p-5 sm:p-7 shadow-xl border border-gray-100">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-5 border-b border-gray-100">
+            <div>
+              <div className="inline-flex items-center space-x-1.5 text-brand-700 bg-brand-50 px-3 py-1 rounded-full text-xs font-bold mb-1">
+                <Sparkles className="w-3.5 h-3.5 text-brand-600" />
+                <span>OFFICIAL MEAT CORNER POSTER BROCHURE</span>
+              </div>
+              <h2 className="text-xl sm:text-2xl font-black text-charcoal">
+                Authentic Chicken Cutting Posters & Charts
+              </h2>
+              <p className="text-xs sm:text-sm text-gray-500 font-medium">
+                Click any poster to view and zoom in ultra high-definition master butchery charts.
+              </p>
+            </div>
+            <div className="flex items-center space-x-2 shrink-0">
+              <a
+                href="/catalogue/chicken_cutting_catalogue_page1.jpg"
+                download="Meat_Corner_Chicken_Cutting_Catalogue.jpg"
+                className="inline-flex items-center space-x-1.5 text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 px-3.5 py-2 rounded-xl transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Catalogue</span>
+              </a>
+            </div>
+          </div>
+
+          {/* 2 Large Interactive Poster Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-5">
+            {CATALOGUE_POSTERS.map((poster) => (
+              <div
+                key={poster.id}
+                onClick={() => {
+                  setModalImage({
+                    src: poster.hiresImage || poster.image,
+                    title: poster.title,
+                    subtitle: poster.subtitle,
+                    isPosters: true,
+                    activePage: poster.pageNumber,
+                  });
+                  setModalZoom(1);
+                }}
+                className="group relative bg-gradient-to-b from-gray-50 to-white rounded-3xl border-2 border-gray-200 hover:border-brand-600 hover:shadow-xl transition-all cursor-pointer p-4 flex flex-col justify-between"
+              >
+                <div className="space-y-1.5 mb-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-brand-800 bg-brand-100/70 px-2.5 py-0.5 rounded-full">
+                      Brochure Page {poster.pageNumber}
+                    </span>
+                    <span className="text-xs font-bold text-brand-700 flex items-center space-x-1 group-hover:underline">
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Click to Zoom HD</span>
+                    </span>
+                  </div>
+                  <h3 className="font-black text-base sm:text-lg text-charcoal group-hover:text-brand-700 transition">
+                    {poster.title}
+                  </h3>
+                  <p className="text-xs text-gray-500 font-medium truncate">{poster.subtitle}</p>
+                </div>
+
+                <div className="relative rounded-2xl overflow-hidden bg-gray-900 border border-gray-200 flex items-center justify-center aspect-[4/5] sm:aspect-[3/4] max-h-[380px]">
+                  <img
+                    src={poster.image}
+                    alt={poster.title}
+                    className="w-full h-full object-contain group-hover:scale-[1.02] transition-transform duration-300"
+                    loading="lazy"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end justify-center p-4">
+                    <span className="bg-white/95 text-charcoal text-xs font-black px-4 py-2 rounded-xl shadow-lg flex items-center space-x-2">
+                      <Maximize2 className="w-4 h-4 text-brand-700" />
+                      <span>Click for Fullscreen Zoom</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Interactive Search & Filter Controls */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-20">
         <div className="bg-white rounded-3xl p-5 shadow-xl border border-gray-100 space-y-4">
           <div className="flex flex-col md:flex-row gap-3 items-center justify-between">
             {/* Search Input */}
@@ -222,17 +320,44 @@ export const ChickenCutsPage: React.FC = () => {
           filteredCategories.map((category) => (
             <div key={category.id} className="space-y-4">
               {/* Category Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b-2 border-gray-200 pb-3">
-                <div className="flex items-center space-x-3">
-                  <div className="w-10 h-10 rounded-2xl bg-brand-50 border border-brand-200 flex items-center justify-center text-xl shadow-sm">
-                    {category.icon}
-                  </div>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-gray-200 pb-3">
+                <div className="flex items-center space-x-3.5">
+                  {category.categoryImage ? (
+                    <div
+                      onClick={() => {
+                        setModalImage({
+                          src: category.categoryImage!,
+                          title: `${category.number}. ${category.title}`,
+                          subtitle: category.tagline,
+                          isPosters: false,
+                        });
+                        setModalZoom(1);
+                      }}
+                      className="group/img relative cursor-pointer shrink-0"
+                      title="Click to view full category poster"
+                    >
+                      <img
+                        src={category.categoryImage}
+                        alt={category.title}
+                        className="w-14 h-14 sm:w-16 sm:h-16 object-cover rounded-2xl border-2 border-white shadow-md group-hover/img:scale-105 group-hover/img:shadow-lg transition-transform"
+                        loading="lazy"
+                      />
+                      <span className="absolute inset-0 bg-black/30 rounded-2xl opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center">
+                        <Eye className="w-4 h-4 text-white drop-shadow" />
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="w-12 h-12 rounded-2xl bg-brand-50 border border-brand-200 flex items-center justify-center text-xl shadow-sm">
+                      {category.icon}
+                    </div>
+                  )}
+
                   <div>
-                    <h2 className="text-xl sm:text-2xl font-black text-charcoal flex items-center space-x-2">
+                    <h2 className="text-xl sm:text-2xl font-black text-charcoal flex items-center flex-wrap gap-2">
                       <span className="text-brand-700">{category.number}.</span>
                       <span>{category.title}</span>
                       {category.tamilTitle && (
-                        <span className="text-sm font-normal text-gray-500 hidden sm:inline">
+                        <span className="text-sm font-normal text-gray-500">
                           ({category.tamilTitle})
                         </span>
                       )}
@@ -241,8 +366,27 @@ export const ChickenCutsPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="text-xs font-bold text-gray-500 bg-gray-100 px-3 py-1 rounded-full self-start sm:self-auto">
-                  {category.cuts.length} Varieties
+                <div className="flex items-center space-x-2 self-start sm:self-auto">
+                  {category.categoryImage && (
+                    <button
+                      onClick={() => {
+                        setModalImage({
+                          src: category.categoryImage!,
+                          title: `${category.number}. ${category.title}`,
+                          subtitle: category.tagline,
+                          isPosters: false,
+                        });
+                        setModalZoom(1);
+                      }}
+                      className="text-xs font-bold text-brand-700 bg-brand-50 hover:bg-brand-100 px-3 py-1.5 rounded-xl transition flex items-center space-x-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">View Chart</span>
+                    </button>
+                  )}
+                  <div className="text-xs font-bold text-gray-500 bg-gray-100 px-3 py-1.5 rounded-xl">
+                    {category.cuts.length} Varieties
+                  </div>
                 </div>
               </div>
 
@@ -353,6 +497,114 @@ export const ChickenCutsPage: React.FC = () => {
           </Link>
         </div>
       </div>
+      {/* 5. Lightbox / HD Zoom Modal */}
+      {modalImage && (
+        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col items-center justify-between p-3 sm:p-6 overflow-hidden animate-in fade-in duration-200">
+          {/* Modal Header */}
+          <div className="w-full max-w-5xl flex items-center justify-between text-white pb-3 shrink-0">
+            <div>
+              <h3 className="font-black text-base sm:text-lg text-white">
+                {modalImage.title}
+              </h3>
+              {modalImage.subtitle && (
+                <p className="text-xs text-gray-300 font-medium truncate max-w-md">{modalImage.subtitle}</p>
+              )}
+            </div>
+
+            {/* Controls */}
+            <div className="flex items-center space-x-2">
+              {modalImage.isPosters && (
+                <div className="bg-white/10 backdrop-blur rounded-xl p-1 flex space-x-1 mr-2">
+                  <button
+                    onClick={() => {
+                      const p1 = CATALOGUE_POSTERS[0];
+                      setModalImage({
+                        src: p1.hiresImage || p1.image,
+                        title: p1.title,
+                        subtitle: p1.subtitle,
+                        isPosters: true,
+                        activePage: 1,
+                      });
+                      setModalZoom(1);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-black transition ${
+                      modalImage.activePage === 1 ? 'bg-brand-600 text-white shadow' : 'text-gray-300 hover:text-white'
+                    }`}
+                  >
+                    Page 1
+                  </button>
+                  <button
+                    onClick={() => {
+                      const p2 = CATALOGUE_POSTERS[1];
+                      setModalImage({
+                        src: p2.hiresImage || p2.image,
+                        title: p2.title,
+                        subtitle: p2.subtitle,
+                        isPosters: true,
+                        activePage: 2,
+                      });
+                      setModalZoom(1);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-black transition ${
+                      modalImage.activePage === 2 ? 'bg-brand-600 text-white shadow' : 'text-gray-300 hover:text-white'
+                    }`}
+                  >
+                    Page 2
+                  </button>
+                </div>
+              )}
+
+              <button
+                onClick={() => setModalZoom((z) => Math.min(z + 0.25, 2.5))}
+                title="Zoom In"
+                className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setModalZoom((z) => Math.max(z - 0.25, 0.75))}
+                title="Zoom Out"
+                className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <a
+                href={modalImage.src}
+                download
+                title="Download Poster"
+                className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition"
+              >
+                <Download className="w-4 h-4" />
+              </a>
+              <button
+                onClick={() => {
+                  setModalImage(null);
+                  setModalZoom(1);
+                }}
+                title="Close"
+                className="w-9 h-9 rounded-xl bg-red-600/80 hover:bg-red-600 text-white flex items-center justify-center transition ml-2"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Modal Image Viewport */}
+          <div className="flex-1 w-full max-w-5xl overflow-auto flex items-center justify-center p-2 rounded-2xl bg-black/40">
+            <img
+              src={modalImage.src}
+              alt={modalImage.title}
+              style={{ transform: `scale(${modalZoom})`, transformOrigin: 'center center' }}
+              className="max-h-[78vh] w-auto max-w-full object-contain transition-transform duration-200 select-none shadow-2xl rounded-lg"
+            />
+          </div>
+
+          {/* Modal Footer Hint */}
+          <div className="text-center text-xs text-gray-400 pt-2 shrink-0">
+            <span>Scroll or use zoom controls to inspect details • Click ✕ to close</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
