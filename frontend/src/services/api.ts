@@ -713,23 +713,25 @@ async function saveUserOtpInSupabase(userId: string, otp: string) {
 
 async function verifySupabaseEmailOtpToken(email: string, token: string): Promise<boolean> {
   if (!email || !token || email.endsWith('@meatcorner.in')) return false;
-  try {
-    const res = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
-      method: 'POST',
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        email,
-        token: token.trim(),
-        type: 'email',
-      }),
-    });
-    return res.ok;
-  } catch {
-    return false;
+  const types: Array<'email' | 'recovery' | 'magiclink'> = ['email', 'recovery', 'magiclink'];
+  for (const otpType of types) {
+    try {
+      const res = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          email,
+          token: token.trim(),
+          type: otpType,
+        }),
+      });
+      if (res.ok) return true;
+    } catch {}
   }
+  return false;
 }
 
 async function updateSupabaseUserPassword(
@@ -2102,6 +2104,7 @@ export const api = {
     }
 
     let emailSent = false;
+    let emailErrorMsg = '';
     if (targetEmail) {
       sessionStorage.setItem('meat_corner_otp_target_email_' + lower, targetEmail);
       if (last10) sessionStorage.setItem('meat_corner_otp_target_email_' + last10, targetEmail);
@@ -2123,6 +2126,12 @@ export const api = {
           }),
         });
         emailSent = supaRes.ok;
+        if (!supaRes.ok) {
+          try {
+            const errBody = await supaRes.json();
+            emailErrorMsg = errBody?.msg || errBody?.message || errBody?.error_description || '';
+          } catch {}
+        }
       } catch {}
     }
 
@@ -2151,15 +2160,23 @@ export const api = {
 
     const isPhoneInput = !lower.includes('@') && cleanPhone.length >= 10;
     const maskedEmail = targetEmail ? maskEmailAddress(targetEmail) : null;
-    const msg = emailSent
-      ? `Verification email sent to ${maskedEmail}. You can also use the 6-digit verification code shown below.`
-      : isPhoneInput
-      ? `6-digit verification code generated for ${rawId}.`
-      : `6-digit verification code generated for ${rawId}.`;
+
+    if (!emailSent) {
+      if (emailErrorMsg) {
+        throw new Error(emailErrorMsg);
+      }
+      if (isPhoneInput && !targetEmail) {
+        throw new Error('SMS OTP is currently unavailable and no verified email is linked to this phone number. Please enter your registered email address.');
+      }
+      throw new Error('Could not send verification email right now. Please try again in a moment.');
+    }
+
+    const msg = isPhoneInput
+      ? `6-digit verification OTP sent to your registered email (${maskedEmail}). Please check your inbox and spam folder.`
+      : `6-digit verification OTP sent to ${maskedEmail}. Please check your email inbox and spam folder.`;
 
     const payload = {
       success: true,
-      otp,
       emailSent,
       maskedEmail,
       isPhoneInput,

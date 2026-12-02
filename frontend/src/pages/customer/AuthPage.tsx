@@ -42,7 +42,6 @@ export const AuthPage: React.FC = () => {
   // OTP flow inputs
   const [otp, setOtp] = useState('');
   const [isOtpSent, setIsOtpSent] = useState(false);
-  const [generatedOtp, setGeneratedOtp] = useState<string | null>(null);
   const [countdown, setCountdown] = useState(0);
 
   // Register inputs
@@ -59,7 +58,6 @@ export const AuthPage: React.FC = () => {
   const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
   const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
-  const [forgotGeneratedOtp, setForgotGeneratedOtp] = useState<string | null>(null);
   const [forgotEmailSentInfo, setForgotEmailSentInfo] = useState<string | null>(null);
   const [forgotCountdown, setForgotCountdown] = useState(0);
 
@@ -101,19 +99,7 @@ export const AuthPage: React.FC = () => {
     try {
       const res = await sendOtp(cleanId);
       setIsOtpSent(true);
-      if (res?.otp) {
-        setGeneratedOtp(res.otp);
-        if (!res?.emailSent) {
-          setOtp(res.otp);
-        }
-      }
-      if (res?.emailSent) {
-        setSuccessMsg(`6-digit OTP email sent to ${res.maskedEmail || cleanId}. Check your inbox or use the instant verification code below.`);
-      } else if (res?.isPhoneInput) {
-        setSuccessMsg(`SMS gateway is in offline mode — 6-digit verification code for ${cleanId} is shown below.${res?.maskedEmail ? ` (Linked email: ${res.maskedEmail})` : ''}`);
-      } else {
-        setSuccessMsg(`6-digit OTP verification code ready for ${cleanId}.`);
-      }
+      setSuccessMsg(res?.message || `6-digit OTP verification code sent to ${res?.maskedEmail || cleanId}. Please check your email inbox.`);
       setCountdown(30);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to send OTP. Please try again.');
@@ -135,20 +121,13 @@ export const AuthPage: React.FC = () => {
     try {
       const res = await sendOtp(cleanId);
       setForgotOtpSent(true);
-      if (res?.otp) {
-        setForgotGeneratedOtp(res.otp);
-        setForgotOtp(res.otp);
-      }
-      if (res?.emailSent) {
-        const emailTarget = res.maskedEmail || cleanId;
-        setForgotEmailSentInfo(`OTP email dispatched to ${emailTarget}. You can enter the email OTP or use the instant code below.`);
-        setSuccessMsg(`Verification email sent to ${emailTarget}.`);
-      } else if (res?.isPhoneInput) {
-        setForgotEmailSentInfo(`SMS delivery unavailable offline — use your instant 6-digit verification code below.${res?.maskedEmail ? ` Linked email: ${res.maskedEmail}` : ''}`);
-        setSuccessMsg(`Verification code generated for ${cleanId}.`);
-      } else {
-        setSuccessMsg(`Verification code generated for ${cleanId}.`);
-      }
+      const emailTarget = res?.maskedEmail || cleanId;
+      setForgotEmailSentInfo(
+        res?.emailSent
+          ? `6-digit verification OTP sent to ${emailTarget}. Please check your email inbox (and spam folder).`
+          : res?.message || `Verification OTP sent to ${emailTarget}.`
+      );
+      setSuccessMsg(res?.message || `Verification email sent to ${emailTarget}.`);
       setForgotCountdown(30);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to send OTP.');
@@ -451,19 +430,6 @@ export const AuthPage: React.FC = () => {
                   </div>
                 )}
 
-                {forgotGeneratedOtp && (
-                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center justify-between">
-                    <span>Verification Code: <strong className="font-mono text-sm tracking-wider">{forgotGeneratedOtp}</strong></span>
-                    <button
-                      type="button"
-                      onClick={() => setForgotOtp(forgotGeneratedOtp)}
-                      className="text-[11px] font-bold text-brand-700 underline"
-                    >
-                      Auto-fill
-                    </button>
-                  </div>
-                )}
-
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">
                     6-Digit Verification Code *
@@ -664,18 +630,6 @@ export const AuthPage: React.FC = () => {
                         </div>
 
                         {/* OTP Input */}
-                        {generatedOtp && (
-                          <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-xs text-amber-900 flex items-center justify-between">
-                            <span>Verification Code: <strong className="font-mono text-sm tracking-wider">{generatedOtp}</strong></span>
-                            <button
-                              type="button"
-                              onClick={() => setOtp(generatedOtp)}
-                              className="text-[11px] font-bold text-brand-700 underline"
-                            >
-                              Auto-fill
-                            </button>
-                          </div>
-                        )}
                         <div>
                           <div className="flex justify-between items-center mb-1.5">
                             <label className="block text-xs font-bold uppercase tracking-wider text-gray-600">
