@@ -13,10 +13,20 @@ interface AuthContextType {
     message: string;
     otp?: string;
     emailSent?: boolean;
+    rateLimited?: boolean;
+    fallbackMode?: 'ACCOUNT_VERIFY' | null;
+    verifyField?: 'phone' | 'email' | 'name' | null;
+    maskedHint?: string | null;
     maskedEmail?: string | null;
     isPhoneInput?: boolean;
   }>;
-  resetPassword: (identifier: string, newPassword: string, otp?: string) => Promise<any>;
+  resetPassword: (
+    identifier: string,
+    newPassword: string,
+    otp?: string,
+    verifyValue?: string,
+    fallbackMode?: string | null
+  ) => Promise<any>;
   register: (data: any) => Promise<User>;
   logout: () => void;
   isAdmin: boolean;
@@ -156,8 +166,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return res.data || res || { success: true, message: 'OTP sent' };
   };
 
-  const resetPassword = async (identifier: string, newPassword: string, otp?: string) => {
-    const res: any = await api.resetPassword({ identifier, newPassword, otp });
+  const resetPassword = async (
+    identifier: string,
+    newPassword: string,
+    otp?: string,
+    verifyValue?: string,
+    fallbackMode?: string | null
+  ) => {
+    const res: any = await api.resetPassword({ identifier, newPassword, otp, verifyValue, fallbackMode });
     return res;
   };
 

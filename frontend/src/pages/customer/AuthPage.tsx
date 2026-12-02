@@ -59,6 +59,10 @@ export const AuthPage: React.FC = () => {
   const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotEmailSentInfo, setForgotEmailSentInfo] = useState<string | null>(null);
+  const [forgotFallbackMode, setForgotFallbackMode] = useState<'ACCOUNT_VERIFY' | null>(null);
+  const [forgotVerifyField, setForgotVerifyField] = useState<'phone' | 'email' | 'name' | null>(null);
+  const [forgotVerifyHint, setForgotVerifyHint] = useState<string | null>(null);
+  const [forgotVerifyValue, setForgotVerifyValue] = useState('');
   const [forgotCountdown, setForgotCountdown] = useState(0);
 
   // UI state
@@ -98,6 +102,11 @@ export const AuthPage: React.FC = () => {
     setIsSubmitting(true);
     try {
       const res = await sendOtp(cleanId);
+      if (res?.fallbackMode === 'ACCOUNT_VERIFY') {
+        setIsOtpSent(false);
+        setErrorMsg('Email OTP limit reached temporarily. Please sign in with your Password or click "Forgot Password? Reset Here" below to verify with your mobile number.');
+        return;
+      }
       setIsOtpSent(true);
       setSuccessMsg(res?.message || `6-digit OTP verification code sent to ${res?.maskedEmail || cleanId}. Please check your email inbox.`);
       setCountdown(30);
@@ -112,6 +121,11 @@ export const AuthPage: React.FC = () => {
     setErrorMsg(null);
     setSuccessMsg(null);
     setForgotEmailSentInfo(null);
+    setForgotFallbackMode(null);
+    setForgotVerifyField(null);
+    setForgotVerifyHint(null);
+    setForgotVerifyValue('');
+
     const cleanId = forgotIdentifier.trim();
     if (!cleanId) {
       setErrorMsg('Please enter your mobile number or email address.');
@@ -121,13 +135,21 @@ export const AuthPage: React.FC = () => {
     try {
       const res = await sendOtp(cleanId);
       setForgotOtpSent(true);
-      const emailTarget = res?.maskedEmail || cleanId;
-      setForgotEmailSentInfo(
-        res?.emailSent
-          ? `6-digit verification OTP sent to ${emailTarget}. Please check your email inbox (and spam folder).`
-          : res?.message || `Verification OTP sent to ${emailTarget}.`
-      );
-      setSuccessMsg(res?.message || `Verification email sent to ${emailTarget}.`);
+      if (res?.fallbackMode === 'ACCOUNT_VERIFY') {
+        setForgotFallbackMode('ACCOUNT_VERIFY');
+        setForgotVerifyField(res.verifyField || 'phone');
+        setForgotVerifyHint(res.maskedHint || null);
+        setForgotEmailSentInfo(res.message);
+        setSuccessMsg('Identity confirmation ready. Please enter your registered details below.');
+      } else {
+        const emailTarget = res?.maskedEmail || cleanId;
+        setForgotEmailSentInfo(
+          res?.emailSent
+            ? `6-digit verification OTP sent to ${emailTarget}. Please check your email inbox (and spam folder).`
+            : res?.message || `Verification OTP sent to ${emailTarget}.`
+        );
+        setSuccessMsg(res?.message || `Verification email sent to ${emailTarget}.`);
+      }
       setForgotCountdown(30);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to send OTP.');
@@ -146,7 +168,12 @@ export const AuthPage: React.FC = () => {
       setErrorMsg('Please enter your mobile number or email.');
       return;
     }
-    if (!forgotOtp || forgotOtp.trim().length < 4) {
+    if (forgotFallbackMode === 'ACCOUNT_VERIFY') {
+      if (!forgotVerifyValue.trim()) {
+        setErrorMsg(`Please enter your registered ${forgotVerifyField === 'email' ? 'email address' : forgotVerifyField === 'name' ? 'account name' : 'mobile number'}.`);
+        return;
+      }
+    } else if (!forgotOtp || forgotOtp.trim().length < 4) {
       setErrorMsg('Please click "Send Code" and enter the 6-digit verification code.');
       return;
     }
@@ -161,7 +188,13 @@ export const AuthPage: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      await resetPassword(cleanId, forgotNewPassword, forgotOtp.trim());
+      await resetPassword(
+        cleanId,
+        forgotNewPassword,
+        forgotOtp.trim(),
+        forgotVerifyValue.trim(),
+        forgotFallbackMode
+      );
       try {
         await login({ identifier: cleanId, email: cleanId, password: forgotNewPassword });
         navigate(redirect);
@@ -430,23 +463,58 @@ export const AuthPage: React.FC = () => {
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">
-                    6-Digit Verification Code *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      required
-                      maxLength={6}
-                      value={forgotOtp}
-                      onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, ''))}
-                      placeholder="Enter 6-digit code"
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl pl-10 pr-4 py-2.5 text-xs font-mono font-bold outline-none focus:border-brand-700 focus:bg-white transition"
-                    />
-                    <KeyRound className="w-4 h-4 text-gray-400 absolute left-3.5 top-3" />
+                {forgotFallbackMode === 'ACCOUNT_VERIFY' ? (
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">
+                      {forgotVerifyField === 'email'
+                        ? 'Confirm Registered Email Address *'
+                        : forgotVerifyField === 'name'
+                        ? 'Confirm Account Full Name *'
+                        : 'Confirm Registered Mobile Number *'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={forgotVerifyField === 'email' ? 'email' : forgotVerifyField === 'phone' ? 'tel' : 'text'}
+                        required
+                        value={forgotVerifyValue}
+                        onChange={(e) => setForgotVerifyValue(e.target.value)}
+                        placeholder={
+                          forgotVerifyField === 'email'
+                            ? `Enter registered email${forgotVerifyHint ? ` (${forgotVerifyHint})` : ''}`
+                            : forgotVerifyField === 'name'
+                            ? 'Enter full name on account'
+                            : `Enter 10-digit mobile number${forgotVerifyHint ? ` (ending ${forgotVerifyHint.slice(-4)})` : ''}`
+                        }
+                        className="w-full bg-gray-50 border border-gray-200 rounded-xl pl-10 pr-4 py-2.5 text-xs font-semibold outline-none focus:border-brand-700 focus:bg-white transition"
+                      />
+                      {forgotVerifyField === 'email' ? (
+                        <Mail className="w-4 h-4 text-gray-400 absolute left-3.5 top-3" />
+                      ) : forgotVerifyField === 'name' ? (
+                        <User className="w-4 h-4 text-gray-400 absolute left-3.5 top-3" />
+                      ) : (
+                        <Phone className="w-4 h-4 text-gray-400 absolute left-3.5 top-3" />
+                      )}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">
+                      6-Digit Verification Code *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        required
+                        maxLength={6}
+                        value={forgotOtp}
+                        onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, ''))}
+                        placeholder="Enter 6-digit code"
+                        className="w-full bg-gray-50 border border-gray-200 rounded-xl pl-10 pr-4 py-2.5 text-xs font-mono font-bold outline-none focus:border-brand-700 focus:bg-white transition"
+                      />
+                      <KeyRound className="w-4 h-4 text-gray-400 absolute left-3.5 top-3" />
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">

@@ -711,6 +711,12 @@ async function saveUserOtpInSupabase(userId: string, otp: string) {
   } catch {}
 }
 
+function maskPhoneNumber(phone: string): string {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (digits.length < 4) return phone;
+  return `******${digits.slice(-4)}`;
+}
+
 async function verifySupabaseEmailOtpToken(email: string, token: string): Promise<boolean> {
   if (!email || !token || email.endsWith('@meatcorner.in')) return false;
   const types: Array<'email' | 'recovery' | 'magiclink'> = ['email', 'recovery', 'magiclink'];
@@ -2162,14 +2168,68 @@ export const api = {
     const maskedEmail = targetEmail ? maskEmailAddress(targetEmail) : null;
 
     if (!emailSent) {
-      if (emailErrorMsg) {
-        throw new Error(emailErrorMsg);
+      // Determine fallback secondary account verification field so user isn't blocked by email rate limits or missing SMS gateway
+      let verifyField: 'phone' | 'email' | 'name' = isPhoneInput ? 'email' : 'phone';
+      let maskedHint: string | null = null;
+
+      if (verifyField === 'phone') {
+        const knownPhone = isAdmin
+          ? '+917604906429'
+          : isDelivery
+          ? '+919360761595'
+          : matched?.phone || '';
+        if (knownPhone && knownPhone.replace(/\D/g, '').length >= 10) {
+          maskedHint = maskPhoneNumber(knownPhone);
+        } else {
+          verifyField = 'name';
+          maskedHint = matched?.name ? `${String(matched.name).slice(0, 2)}***` : null;
+        }
+      } else if (verifyField === 'email') {
+        if (targetEmail) {
+          maskedHint = maskedEmail;
+        } else {
+          verifyField = 'name';
+          maskedHint = matched?.name ? `${String(matched.name).slice(0, 2)}***` : null;
+        }
       }
-      if (isPhoneInput && !targetEmail) {
-        throw new Error('SMS OTP is currently unavailable and no verified email is linked to this phone number. Please enter your registered email address.');
-      }
-      throw new Error('Could not send verification email right now. Please try again in a moment.');
+
+      sessionStorage.setItem('meat_corner_verify_mode_' + lower, verifyField);
+      if (last10) sessionStorage.setItem('meat_corner_verify_mode_' + last10, verifyField);
+
+      const isRateLimited =
+        /rate limit|security purposes|too many|429/i.test(emailErrorMsg) || Boolean(targetEmail);
+
+      const fieldLabel =
+        verifyField === 'phone'
+          ? `registered mobile number${maskedHint ? ` (ending in ${maskedHint.slice(-4)})` : ''}`
+          : verifyField === 'email'
+          ? `registered email address${maskedHint ? ` (${maskedHint})` : ''}`
+          : 'registered account full name';
+
+      const fallbackMsg = isPhoneInput && !targetEmail
+        ? `SMS gateway is unavailable right now. Please confirm your ${fieldLabel} below to verify your identity.`
+        : `Email OTP limit reached temporarily — please confirm your ${fieldLabel} below to verify your account and reset your password immediately.`;
+
+      const payload = {
+        success: true,
+        emailSent: false,
+        rateLimited: isRateLimited,
+        fallbackMode: 'ACCOUNT_VERIFY' as const,
+        verifyField,
+        maskedHint,
+        maskedEmail,
+        isPhoneInput,
+        message: fallbackMsg,
+      };
+
+      return {
+        ...payload,
+        data: payload,
+      };
     }
+
+    sessionStorage.removeItem('meat_corner_verify_mode_' + lower);
+    if (last10) sessionStorage.removeItem('meat_corner_verify_mode_' + last10);
 
     const msg = isPhoneInput
       ? `6-digit verification OTP sent to your registered email (${maskedEmail}). Please check your inbox and spam folder.`
@@ -2177,7 +2237,11 @@ export const api = {
 
     const payload = {
       success: true,
-      emailSent,
+      emailSent: true,
+      rateLimited: false,
+      fallbackMode: null,
+      verifyField: null,
+      maskedHint: null,
       maskedEmail,
       isPhoneInput,
       message: msg,
@@ -2341,7 +2405,13 @@ export const api = {
     return { success: true, data: authPayload, ...authPayload };
   },
 
-  resetPassword: async (body: { identifier: string; newPassword: string; otp?: string }) => {
+  resetPassword: async (body: {
+    identifier: string;
+    newPassword: string;
+    otp?: string;
+    verifyValue?: string;
+    fallbackMode?: string | null;
+  }) => {
     const rawId = (body.identifier || '').trim();
     const newPwd = (body.newPassword || '').trim();
 
@@ -2356,18 +2426,84 @@ export const api = {
     const last10 = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : '';
     const lower = rawId.toLowerCase();
 
+    const localMatched = findCustomerAccount(rawId);
     const supaMatched = await findUserInSupabase(rawId);
     const inputOtp = (body.otp || '').trim();
+    const verifyValue = (body.verifyValue || '').trim();
+    const activeVerifyField =
+      body.fallbackMode === 'ACCOUNT_VERIFY'
+        ? sessionStorage.getItem('meat_corner_verify_mode_' + lower) ||
+          (last10 ? sessionStorage.getItem('meat_corner_verify_mode_' + last10) : null) ||
+          (lower.includes('@') ? 'phone' : 'email')
+        : null;
 
-    // Verify OTP if provided or stored
-    const storedOtp =
-      sessionStorage.getItem('meat_corner_otp_' + rawId) ||
-      sessionStorage.getItem('meat_corner_otp_' + cleanPhone) ||
-      (last10 ? sessionStorage.getItem('meat_corner_otp_' + last10) : null) ||
-      sessionStorage.getItem('meat_corner_otp_' + lower) ||
-      (supaMatched?.email ? sessionStorage.getItem('meat_corner_otp_' + supaMatched.email.toLowerCase()) : null);
+    if (activeVerifyField) {
+      if (!verifyValue) {
+        throw new Error(`Please confirm your registered ${activeVerifyField === 'phone' ? 'mobile number' : activeVerifyField === 'email' ? 'email address' : 'full name'}.`);
+      }
 
-    if (inputOtp) {
+      const isAdminAcc =
+        cleanPhone.endsWith('7604906429') ||
+        lower === 'vijiyaragavan26@gmail.com' ||
+        lower === 'admin@meatcorner.in' ||
+        lower === 'vijay@meatcorner.in' ||
+        lower === 'vijay';
+
+      const isDeliveryAcc =
+        cleanPhone.endsWith('9360761595') ||
+        lower === 'delivery@meatcorner.in' ||
+        lower === 'poopesh@meatcorner.in' ||
+        lower === 'mboopesh60@gmail.com' ||
+        lower === 'poopesh';
+
+      if (activeVerifyField === 'phone') {
+        const enteredDigits = verifyValue.replace(/\D/g, '');
+        const enteredLast10 = enteredDigits.length >= 10 ? enteredDigits.slice(-10) : enteredDigits;
+        const expectedPhones = [
+          supaMatched?.phone,
+          localMatched?.phone,
+          isAdminAcc ? '7604906429' : null,
+          isDeliveryAcc ? '9360761595' : null,
+        ].filter(Boolean) as string[];
+
+        const phoneMatched =
+          enteredLast10.length >= 10 &&
+          expectedPhones.some((p) => p.replace(/\D/g, '').endsWith(enteredLast10));
+
+        if (!phoneMatched) {
+          throw new Error('The mobile number entered does not match this registered account.');
+        }
+      } else if (activeVerifyField === 'email') {
+        const enteredEmail = verifyValue.toLowerCase();
+        const expectedEmails = [
+          supaMatched?.email,
+          localMatched?.email,
+          isAdminAcc ? 'vijiyaragavan26@gmail.com' : null,
+          isDeliveryAcc ? 'mboopesh60@gmail.com' : null,
+          isDeliveryAcc ? 'delivery@meatcorner.in' : null,
+        ]
+          .filter(Boolean)
+          .map((e) => String(e).toLowerCase());
+
+        if (!expectedEmails.includes(enteredEmail)) {
+          throw new Error('The email address entered does not match this registered account.');
+        }
+      } else if (activeVerifyField === 'name') {
+        const enteredName = verifyValue.toLowerCase();
+        const expectedName = (supaMatched?.name || localMatched?.name || (isAdminAcc ? 'vijay' : isDeliveryAcc ? 'poopesh' : '')).toLowerCase().trim();
+        if (!expectedName || !expectedName.includes(enteredName)) {
+          throw new Error('The account name entered does not match this registered account.');
+        }
+      }
+    } else {
+      // Verify OTP code against sessionStorage, Supabase Users.otpCode, or Supabase Auth /verify
+      const storedOtp =
+        sessionStorage.getItem('meat_corner_otp_' + rawId) ||
+        sessionStorage.getItem('meat_corner_otp_' + cleanPhone) ||
+        (last10 ? sessionStorage.getItem('meat_corner_otp_' + last10) : null) ||
+        sessionStorage.getItem('meat_corner_otp_' + lower) ||
+        (supaMatched?.email ? sessionStorage.getItem('meat_corner_otp_' + supaMatched.email.toLowerCase()) : null);
+
       const dbOtpValid =
         supaMatched?.otpCode &&
         supaMatched.otpCode === inputOtp &&
