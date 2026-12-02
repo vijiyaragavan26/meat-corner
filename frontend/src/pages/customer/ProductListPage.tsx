@@ -31,8 +31,8 @@ export const ProductListPage: React.FC = () => {
     });
   };
 
-  const loadProducts = () => {
-    setLoading(true);
+  const loadProducts = (silent = false) => {
+    if (!silent) setLoading(true);
     const params: Record<string, string> = {};
     if (selectedCategory) params.category = selectedCategory;
     if (searchQuery) params.search = searchQuery;
@@ -43,17 +43,24 @@ export const ProductListPage: React.FC = () => {
       .then((res) => {
         if (res.success) {
           setProducts(res.data);
-          // Set default selected variant (first variant)
-          const varMap: Record<string, ProductVariant> = {};
-          res.data.forEach((p: Product) => {
-            if (p.variants && p.variants.length > 0) {
-              varMap[p.id] = p.variants[0];
-            }
+          setSelectedVariants((prev) => {
+            const varMap: Record<string, ProductVariant> = {};
+            res.data.forEach((p: Product) => {
+              if (p.variants && p.variants.length > 0) {
+                const prevSelected = prev[p.id];
+                const matching = prevSelected
+                  ? p.variants.find((v) => v.id === prevSelected.id || v.label === prevSelected.label)
+                  : null;
+                varMap[p.id] = matching || p.variants[0];
+              }
+            });
+            return varMap;
           });
-          setSelectedVariants(varMap);
         }
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!silent) setLoading(false);
+      });
   };
 
   useEffect(() => {
@@ -63,7 +70,7 @@ export const ProductListPage: React.FC = () => {
   useEffect(() => {
     loadProducts();
     const unsubscribe = subscribeToCatalogUpdates(() => {
-      loadProducts();
+      loadProducts(true);
       loadCategories();
     });
     return unsubscribe;

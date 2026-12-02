@@ -110,7 +110,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const recalculatePricing = (items: any[], couponCode?: string | null) => {
+  const recalculatePricing = (items: any[], couponCode?: string | null, existingDiscount = 0) => {
     let storeSettings: any = null;
     try {
       storeSettings = JSON.parse(localStorage.getItem('meat_corner_store_settings') || 'null');
@@ -145,7 +145,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       : (subtotal >= freeDeliveryAbove
         ? 0
         : (customDeliveryFee !== null ? customDeliveryFee : baseDelivery));
-    const discount = couponCode ? 20 : 0;
+    const discount = couponCode ? (existingDiscount > 0 ? existingDiscount : 20) : 0;
     const tax = Math.round(calculatedTax);
     const total = Math.max(0, subtotal + deliveryFee - discount + tax);
     return {
@@ -174,7 +174,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         return it;
       });
-      const pricing = recalculatePricing(updatedItems, prev.couponCode);
+      const pricing = recalculatePricing(updatedItems, prev.couponCode, Number((prev as any).discountAmount || prev.pricing?.discount || 0));
       return {
         ...prev,
         items: updatedItems,
@@ -204,7 +204,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const remainingItems = prev.items.filter(
         (it) => it.id !== itemId && it.productId !== itemId && it.variantId !== itemId
       );
-      const pricing = recalculatePricing(remainingItems, prev.couponCode);
+      const pricing = recalculatePricing(remainingItems, prev.couponCode, Number((prev as any).discountAmount || prev.pricing?.discount || 0));
       return {
         ...prev,
         items: remainingItems,

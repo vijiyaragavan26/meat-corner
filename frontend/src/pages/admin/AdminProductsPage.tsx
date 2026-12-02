@@ -12,7 +12,7 @@ import {
   X,
   Sparkles
 } from 'lucide-react';
-import { api } from '../../services/api';
+import { api, subscribeToCatalogUpdates } from '../../services/api';
 import { Product, Category } from '../../types';
 
 export const AdminProductsPage: React.FC = () => {
@@ -48,8 +48,8 @@ export const AdminProductsPage: React.FC = () => {
     return () => clearTimeout(timer);
   }, [toastMsg]);
 
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [prodRes, catRes] = await Promise.all([
         api.getProducts(),
@@ -63,12 +63,16 @@ export const AdminProductsPage: React.FC = () => {
     } catch (err) {
       console.error('Failed to load products:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchData();
+    const unsubscribe = subscribeToCatalogUpdates(() => {
+      fetchData(true);
+    });
+    return unsubscribe;
   }, []);
 
   const openAddModal = () => {
@@ -509,7 +513,7 @@ export const AdminProductsPage: React.FC = () => {
               </div>
 
               {/* Badges Toggle */}
-              <div className="flex space-x-4 pt-1">
+              <div className="flex flex-wrap gap-4 pt-1">
                 <label className="flex items-center space-x-2 text-xs font-bold text-gray-700 cursor-pointer">
                   <input
                     type="checkbox"
@@ -527,6 +531,15 @@ export const AdminProductsPage: React.FC = () => {
                     className="rounded text-amber-600 focus:ring-amber-600"
                   />
                   <span>Today's Special</span>
+                </label>
+                <label className="flex items-center space-x-2 text-xs font-bold text-gray-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isRecommended}
+                    onChange={(e) => setIsRecommended(e.target.checked)}
+                    className="rounded text-emerald-600 focus:ring-emerald-600"
+                  />
+                  <span>Recommended Cut</span>
                 </label>
               </div>
 

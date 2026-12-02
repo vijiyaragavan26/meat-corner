@@ -267,23 +267,88 @@ function syncProductVariantsWithBasePrice(p: any): any {
   };
 }
 
+let cloudProductsCache: any[] | null = null;
+let cloudCategoriesCache: any[] | null = null;
+let lastCloudCatalogFetchAt = 0;
+
+function getCloudProductsCache(): any[] {
+  if (cloudProductsCache && cloudProductsCache.length > 0) return cloudProductsCache;
+  try {
+    const raw = localStorage.getItem('meat_corner_cloud_products_cache');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        cloudProductsCache = parsed;
+        return parsed;
+      }
+    }
+  } catch {}
+  return DEMO_PRODUCTS;
+}
+
+function saveCloudProductsCache(products: any[]) {
+  cloudProductsCache = products;
+  lastCloudCatalogFetchAt = Date.now();
+  try {
+    localStorage.setItem('meat_corner_cloud_products_cache', JSON.stringify(products));
+  } catch {}
+}
+
+function getCloudCategoriesCache(): any[] {
+  if (cloudCategoriesCache && cloudCategoriesCache.length > 0) return cloudCategoriesCache;
+  try {
+    const raw = localStorage.getItem('meat_corner_cloud_categories_cache');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        cloudCategoriesCache = parsed;
+        return parsed;
+      }
+    }
+  } catch {}
+  return DEMO_CATEGORIES;
+}
+
+function saveCloudCategoriesCache(categories: any[]) {
+  cloudCategoriesCache = categories;
+  try {
+    localStorage.setItem('meat_corner_cloud_categories_cache', JSON.stringify(categories));
+  } catch {}
+}
+
+function getCatalogProductsSnapshot(): any[] {
+  return mergeProductsWithLocalStore(getCloudProductsCache());
+}
+
 function mergeProductsWithLocalStore(baseProducts: any[]): any[] {
   const overrides = getProductOverrides();
   const deletedIds = getDeletedProductIds();
   const customProducts = getCustomProducts();
 
   const processedBase = (baseProducts || [])
-    .filter((p) => p && !deletedIds.has(p.id))
+    .filter((p) => p && p.isActive !== false && !deletedIds.has(p.id))
     .map((p) => {
       const ov = overrides[p.id];
       if (ov) {
-        return { ...p, ...ov, id: p.id };
+        const ovTs = ov.updatedAt ? new Date(ov.updatedAt).getTime() : 0;
+        const baseTs = p.updatedAt ? new Date(p.updatedAt).getTime() : 0;
+        if (!baseTs || ovTs >= baseTs) {
+          return { ...p, ...ov, id: p.id };
+        }
       }
       return p;
     });
 
+  const baseMap = new Map(processedBase.map((p) => [p.id, p]));
   const processedCustom = (customProducts || [])
-    .filter((p) => p && !deletedIds.has(p.id))
+    .filter((p) => p && p.isActive !== false && !deletedIds.has(p.id))
+    .filter((p) => {
+      const existingBase = baseMap.get(p.id);
+      if (!existingBase) return true;
+      const customTs = p.updatedAt ? new Date(p.updatedAt).getTime() : 0;
+      const baseTs = existingBase.updatedAt ? new Date(existingBase.updatedAt).getTime() : 0;
+      return customTs > baseTs;
+    })
     .map((p) => {
       const ov = overrides[p.id];
       if (ov) {
@@ -294,6 +359,243 @@ function mergeProductsWithLocalStore(baseProducts: any[]): any[] {
 
   const customIds = new Set(processedCustom.map((p) => p.id));
   return [...processedCustom, ...processedBase.filter((p) => !customIds.has(p.id))].map(syncProductVariantsWithBasePrice);
+}
+
+function filterAndSortProducts(list: any[], params?: Record<string, string>): any[] {
+  let result = [...(list || [])].filter((p) => p && p.isActive !== false);
+
+  if (params?.categoryId && params.categoryId !== 'ALL') {
+    result = result.filter((p) => p.categoryId === params.categoryId);
+  }
+  if (params?.category && params.category !== 'ALL') {
+    const catParam = params.category.toLowerCase();
+    result = result.filter(
+      (p) =>
+        p.category?.slug?.toLowerCase() === catParam ||
+        p.categoryId?.toLowerCase() === catParam ||
+        getCloudCategoriesCache().some((c) => c.id === p.categoryId && c.slug?.toLowerCase() === catParam)
+    );
+  }
+  if (params?.search) {
+    const q = params.search.toLowerCase().trim();
+    result = result.filter(
+      (p) =>
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q) ||
+        (p.shortDescription || '').toLowerCase().includes(q)
+    );
+  }
+  if (params?.bestSeller === 'true') {
+    result = result.filter((p) => Boolean(p.isBestSeller));
+  }
+  if (params?.todaySpecial === 'true') {
+    result = result.filter((p) => Boolean(p.isTodaySpecial));
+  }
+  if (params?.recommended === 'true') {
+    result = result.filter((p) => Boolean(p.isRecommended));
+  }
+
+  const sortBy = params?.sortBy || 'popular';
+  if (sortBy === 'price_asc') {
+    result.sort((a, b) => Number(a.basePrice || 0) - Number(b.basePrice || 0));
+  } else if (sortBy === 'price_desc') {
+    result.sort((a, b) => Number(b.basePrice || 0) - Number(a.basePrice || 0));
+  } else if (sortBy === 'rating') {
+    result.sort((a, b) => Number(b.avgRating || 0) - Number(a.avgRating || 0));
+  } else {
+    // Keep newly admin-added items visible at top, then sort by review popularity / update recency
+    const newCutoff = new Date('2026-11-25T00:00:00Z').getTime();
+    result.sort((a, b) => {
+      const aCreated = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const bCreated = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      const aIsNew = aCreated > newCutoff ? 1 : 0;
+      const bIsNew = bCreated > newCutoff ? 1 : 0;
+      if (aIsNew !== bIsNew) return bIsNew - aIsNew;
+      if (aIsNew && bIsNew) return bCreated - aCreated;
+      return (Number(b.reviewCount) || 0) - (Number(a.reviewCount) || 0);
+    });
+  }
+
+  return result;
+}
+
+async function fetchSupabaseStoreSettings(): Promise<{ settings: any; productMeta: Record<string, any> } | null> {
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/StoreSettings?id=eq.default&limit=1`, {
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+    });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    if (Array.isArray(rows) && rows[0]) {
+      const row = rows[0];
+      const productMeta = row.paymentSettings?.productMeta || {};
+      try {
+        const existingLocal = JSON.parse(localStorage.getItem('meat_corner_store_settings') || '{}');
+        const localTs = existingLocal?.updatedAt ? new Date(existingLocal.updatedAt).getTime() : 0;
+        const remoteTs = row.updatedAt ? new Date(row.updatedAt).getTime() : 0;
+        if (!localTs || remoteTs >= localTs) {
+          localStorage.setItem('meat_corner_store_settings', JSON.stringify(row));
+        }
+      } catch {}
+      return { settings: row, productMeta };
+    }
+  } catch {}
+  return null;
+}
+
+async function syncStoreSettingsToSupabase(settingsPatch: any, productMetaPatch?: Record<string, any>) {
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/StoreSettings?id=eq.default&limit=1`, {
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+    });
+    const rows = res.ok ? await res.json() : [];
+    const current = Array.isArray(rows) && rows[0] ? rows[0] : {};
+    const mergedPaymentSettings = {
+      ...(current.paymentSettings || { enableCod: true, enableRazorpay: true }),
+      ...(settingsPatch?.paymentSettings || {}),
+    };
+    if (productMetaPatch) {
+      mergedPaymentSettings.productMeta = {
+        ...(mergedPaymentSettings.productMeta || {}),
+        ...productMetaPatch,
+      };
+    }
+
+    const validFields: Record<string, any> = {};
+    const allowedCols = [
+      'storeName', 'logoUrl', 'contactPhone', 'contactEmail', 'address',
+      'storeLat', 'storeLng', 'serviceableAreas', 'baseDeliveryCharge',
+      'perKmCharge', 'freeDeliveryAbove', 'minOrderAmount', 'taxPercent',
+      'operatingHours', 'deliveryTimeSlots'
+    ];
+    for (const k of allowedCols) {
+      if (settingsPatch && settingsPatch[k] !== undefined) {
+        validFields[k] = settingsPatch[k];
+      }
+    }
+    validFields.paymentSettings = mergedPaymentSettings;
+    validFields.updatedAt = new Date().toISOString();
+
+    await fetch(`${SUPABASE_URL}/rest/v1/StoreSettings?id=eq.default`, {
+      method: 'PATCH',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation',
+      },
+      body: JSON.stringify(validFields),
+    });
+  } catch (err) {
+    console.warn('Could not sync StoreSettings to Supabase:', err);
+  }
+}
+
+async function fetchSupabaseCategories(): Promise<any[] | null> {
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/Categories?isActive=eq.true&order=sortOrder.asc`, {
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (Array.isArray(data) && data.length > 0) {
+      saveCloudCategoriesCache(data);
+      return data;
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchSupabaseProducts(): Promise<any[] | null> {
+  try {
+    const headers = {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    };
+    const [prodRes, varRes, catRes, settingsBundle] = await Promise.all([
+      fetch(`${SUPABASE_URL}/rest/v1/Products?select=*&order=createdAt.desc`, { headers }),
+      fetch(`${SUPABASE_URL}/rest/v1/ProductVariants?select=*`, { headers }),
+      fetch(`${SUPABASE_URL}/rest/v1/Categories?select=*&order=sortOrder.asc`, { headers }),
+      fetchSupabaseStoreSettings(),
+    ]);
+
+    if (!prodRes.ok) return null;
+    const rawProds = await prodRes.json();
+    if (!Array.isArray(rawProds)) return null;
+
+    const rawVars = varRes.ok ? await varRes.json() : [];
+    const rawCats = catRes.ok ? await catRes.json() : [];
+    const productMeta = settingsBundle?.productMeta || {};
+
+    if (Array.isArray(rawCats) && rawCats.length > 0) {
+      saveCloudCategoriesCache(rawCats.filter((c: any) => c.isActive !== false));
+    }
+
+    const catMap = new Map<string, any>(
+      (Array.isArray(rawCats) && rawCats.length > 0 ? rawCats : getCloudCategoriesCache()).map((c: any) => [c.id, c])
+    );
+
+    const varMap = new Map<string, any[]>();
+    if (Array.isArray(rawVars)) {
+      rawVars.forEach((v: any) => {
+        if (v.isActive === false) return;
+        const arr = varMap.get(v.productId) || [];
+        arr.push(v);
+        varMap.set(v.productId, arr);
+      });
+    }
+
+    const normalized = rawProds
+      .filter((p: any) => p && p.isActive !== false)
+      .map((p: any) => {
+        const meta = productMeta[p.id] || {};
+        const vars = (varMap.get(p.id) || []).sort((a, b) => (a.weightGrams || 0) - (b.weightGrams || 0));
+        return syncProductVariantsWithBasePrice({
+          ...p,
+          category: catMap.get(p.categoryId) || p.category,
+          variants: vars,
+          ...(meta.gstPercent !== undefined ? { gstPercent: Number(meta.gstPercent) } : {}),
+          ...(meta.deliveryFee !== undefined ? { deliveryFee: Number(meta.deliveryFee) } : {}),
+        });
+      });
+
+    saveCloudProductsCache(normalized);
+
+    // Clear stale local deletions/overrides that are already reflected in Supabase
+    try {
+      const deletedIds = getDeletedProductIds();
+      let deletedChanged = false;
+      rawProds.forEach((p: any) => {
+        if (p.isActive === false && deletedIds.has(p.id)) {
+          deletedIds.delete(p.id);
+          deletedChanged = true;
+        }
+      });
+      if (deletedChanged) saveDeletedProductIds(deletedIds);
+    } catch {}
+
+    return mergeProductsWithLocalStore(normalized);
+  } catch (err) {
+    console.warn('Could not fetch Supabase products:', err);
+    return null;
+  }
+}
+
+async function ensureCloudCatalogLoaded(maxAgeMs = 8000): Promise<any[]> {
+  if (!cloudProductsCache || Date.now() - lastCloudCatalogFetchAt > maxAgeMs) {
+    const fetched = await fetchSupabaseProducts();
+    if (fetched) return fetched;
+  }
+  return getCatalogProductsSnapshot();
 }
 
 async function syncUserToSupabase(user: any, passwordHash?: string) {
@@ -410,7 +712,63 @@ function broadcastOrderEvent(type: string, detail: any) {
   }
 }
 
+let lastCloudCatalogSignature = '';
+const activeCatalogSubscribers = new Set<(event?: any) => void>();
+let cloudCatalogPollTimer: number | null = null;
+let cloudCatalogVisibilityHooked = false;
+
+function computeProductsSignature(prods: any[], settings?: any): string {
+  const pSig = (prods || [])
+    .map((p: any) => `${p.id}:${p.basePrice}:${p.discountPercent || 0}:${p.isActive !== false ? 1 : 0}:${p.updatedAt || ''}`)
+    .sort()
+    .join('|');
+  const sSig = settings
+    ? `${settings.taxPercent}:${settings.baseDeliveryCharge}:${settings.freeDeliveryAbove}:${settings.updatedAt || ''}:${JSON.stringify(settings.paymentSettings?.productMeta || {})}`
+    : '';
+  return `${pSig}##${sSig}`;
+}
+
+async function checkCloudCatalogChanges() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  if (activeCatalogSubscribers.size === 0) return;
+
+  try {
+    const headers = {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    };
+    const [prodRes, settingsRes] = await Promise.all([
+      fetch(`${SUPABASE_URL}/rest/v1/Products?select=id,basePrice,discountPercent,isActive,updatedAt`, { headers }),
+      fetch(`${SUPABASE_URL}/rest/v1/StoreSettings?id=eq.default&select=updatedAt,taxPercent,baseDeliveryCharge,freeDeliveryAbove,paymentSettings&limit=1`, { headers }),
+    ]);
+
+    if (!prodRes.ok) return;
+    const rawProds = await prodRes.json();
+    const rawSettings = settingsRes.ok ? await settingsRes.json() : [];
+    const settingsRow = Array.isArray(rawSettings) ? rawSettings[0] : null;
+    if (!Array.isArray(rawProds)) return;
+
+    const newSig = computeProductsSignature(rawProds, settingsRow);
+    if (!lastCloudCatalogSignature) {
+      lastCloudCatalogSignature = newSig;
+      return;
+    }
+
+    if (newSig !== lastCloudCatalogSignature) {
+      lastCloudCatalogSignature = newSig;
+      await fetchSupabaseProducts();
+      updateLiveCartPricing();
+      activeCatalogSubscribers.forEach((cb) => {
+        try {
+          cb({ type: 'CLOUD_CATALOG_SYNC', silent: true });
+        } catch {}
+      });
+    }
+  } catch {}
+}
+
 export function broadcastCatalogEvent(type: string, detail: any = {}) {
+  lastCloudCatalogFetchAt = 0;
   try {
     const ch = new BroadcastChannel('meat_corner_catalog_sync');
     ch.postMessage({ type, detail, timestamp: Date.now() });
@@ -427,16 +785,20 @@ export function broadcastCatalogEvent(type: string, detail: any = {}) {
 }
 
 export function subscribeToCatalogUpdates(callback: (event?: any) => void): () => void {
+  activeCatalogSubscribers.add(callback);
+
   let ch: BroadcastChannel | null = null;
   try {
     ch = new BroadcastChannel('meat_corner_catalog_sync');
     ch.onmessage = (e) => {
-      callback(e.data);
+      lastCloudCatalogFetchAt = 0;
+      callback({ ...(e.data || {}), silent: true });
     };
   } catch {}
 
   const onCustomEvent = (e: any) => {
-    callback(e.detail);
+    lastCloudCatalogFetchAt = 0;
+    callback({ ...(e.detail || {}), silent: true });
   };
 
   const onStorage = (e: StorageEvent) => {
@@ -448,28 +810,49 @@ export function subscribeToCatalogUpdates(callback: (event?: any) => void): () =
       e.key === 'meat_corner_custom_coupons' ||
       e.key === 'meat_corner_last_catalog_event'
     ) {
-      callback();
+      lastCloudCatalogFetchAt = 0;
+      callback({ type: 'STORAGE_SYNC', silent: true });
     }
   };
 
-  const onFocus = () => {
-    callback();
+  const onFocusOrVisible = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    checkCloudCatalogChanges();
+    callback({ type: 'FOCUS_SYNC', silent: true });
   };
 
   if (typeof window !== 'undefined') {
     window.addEventListener('meat_corner_catalog_updated', onCustomEvent);
     window.addEventListener('storage', onStorage);
-    window.addEventListener('focus', onFocus);
+    window.addEventListener('focus', onFocusOrVisible);
+    if (!cloudCatalogVisibilityHooked && typeof document !== 'undefined') {
+      cloudCatalogVisibilityHooked = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && activeCatalogSubscribers.size > 0) {
+          checkCloudCatalogChanges();
+        }
+      });
+    }
+    if (cloudCatalogPollTimer === null) {
+      cloudCatalogPollTimer = window.setInterval(() => {
+        checkCloudCatalogChanges();
+      }, 8000);
+    }
   }
 
   return () => {
+    activeCatalogSubscribers.delete(callback);
     try {
       if (ch) ch.close();
     } catch {}
     if (typeof window !== 'undefined') {
       window.removeEventListener('meat_corner_catalog_updated', onCustomEvent);
       window.removeEventListener('storage', onStorage);
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', onFocusOrVisible);
+      if (activeCatalogSubscribers.size === 0 && cloudCatalogPollTimer !== null) {
+        window.clearInterval(cloudCatalogPollTimer);
+        cloudCatalogPollTimer = null;
+      }
     }
   };
 }
@@ -1153,7 +1536,7 @@ function updateLiveCartPricing() {
   // Filter out any zero or negative quantity items
   liveCart.items = (liveCart.items || []).filter((it: any) => (it.quantity || 0) > 0);
 
-  const allProducts = mergeProductsWithLocalStore(DEMO_PRODUCTS);
+  const allProducts = getCatalogProductsSnapshot();
 
   // Ensure each cart item has complete product and valid variant details
   liveCart.items.forEach((it: any) => {
@@ -1785,134 +2168,169 @@ export const api = {
     }),
 
   // Public Catalog
-  getCategories: () => callApi('/categories', {}, () => DEMO_CATEGORIES),
+  getCategories: async () => {
+    const supaCats = await fetchSupabaseCategories();
+    if (supaCats && supaCats.length > 0) {
+      return { success: true, data: supaCats };
+    }
+    return callApi('/categories', {}, () => getCloudCategoriesCache());
+  },
 
-  getProducts: (params?: Record<string, string>) =>
-    callApi(
+  getProducts: async (params?: Record<string, string>) => {
+    const cloudProds = await fetchSupabaseProducts();
+    if (cloudProds) {
+      const filtered = filterAndSortProducts(cloudProds, params);
+      return {
+        success: true,
+        count: filtered.length,
+        data: filtered,
+      };
+    }
+
+    const res: any = await callApi(
       `/products${params ? '?' + new URLSearchParams(params).toString() : ''}`,
       {},
-      () => {
-        let prods = mergeProductsWithLocalStore(DEMO_PRODUCTS);
-        if (params?.categoryId && params.categoryId !== 'ALL') {
-          prods = prods.filter((p) => p.categoryId === params.categoryId);
-        }
-        return prods;
-      }
-    ).then((res: any) => {
-      if (res && res.data && Array.isArray(res.data)) {
-        const merged = mergeProductsWithLocalStore(res.data);
-        return {
-          ...res,
-          data: params?.categoryId && params.categoryId !== 'ALL'
-            ? merged.filter((p: any) => p.categoryId === params.categoryId)
-            : merged,
-          count: merged.length
-        };
-      }
-      if (Array.isArray(res)) {
-        const merged = mergeProductsWithLocalStore(res);
-        return params?.categoryId && params.categoryId !== 'ALL'
-          ? merged.filter((p: any) => p.categoryId === params.categoryId)
-          : merged;
-      }
-      return res;
-    }),
+      () => filterAndSortProducts(getCatalogProductsSnapshot(), params)
+    );
+    if (res && res.data && Array.isArray(res.data)) {
+      const merged = filterAndSortProducts(mergeProductsWithLocalStore(res.data), params);
+      return {
+        ...res,
+        data: merged,
+        count: merged.length,
+      };
+    }
+    if (Array.isArray(res)) {
+      return filterAndSortProducts(mergeProductsWithLocalStore(res), params);
+    }
+    return res;
+  },
 
-  getProductById: (id: string) =>
-    callApi(`/products/${id}`, {}, () => {
-      const all = mergeProductsWithLocalStore(DEMO_PRODUCTS);
-      return all.find((p) => p.id === id) || all[0];
-    }).then((res: any) => {
-      if (res && res.data) {
-        const overrides = getProductOverrides();
-        const ov = overrides[id];
-        if (ov) {
-          return { ...res, data: { ...res.data, ...ov, id } };
-        }
+  getProductById: async (id: string) => {
+    const cloudProds = await fetchSupabaseProducts();
+    if (cloudProds && cloudProds.length > 0) {
+      const found = cloudProds.find((p) => p.id === id || p.slug === id);
+      if (found) {
+        const related = cloudProds
+          .filter((p) => p.id !== found.id && p.categoryId === found.categoryId && p.isActive !== false)
+          .slice(0, 4);
+        return { success: true, data: { ...found, related } };
       }
-      return res;
-    }),
+    }
+
+    const res: any = await callApi(`/products/${id}`, {}, () => {
+      const all = getCatalogProductsSnapshot();
+      const found = all.find((p) => p.id === id || p.slug === id) || all[0];
+      const related = all
+        .filter((p) => p.id !== found?.id && p.categoryId === found?.categoryId && p.isActive !== false)
+        .slice(0, 4);
+      return found ? { ...found, related } : found;
+    });
+    if (res && res.data) {
+      const overrides = getProductOverrides();
+      const ov = overrides[id];
+      if (ov) {
+        return { ...res, data: syncProductVariantsWithBasePrice({ ...res.data, ...ov, id }) };
+      }
+    }
+    return res;
+  },
 
   // Cart
-  getCart: () => callApi('/cart', {}, () => updateLiveCartPricing()),
+  getCart: async () => {
+    await ensureCloudCatalogLoaded();
+    return {
+      success: true,
+      data: updateLiveCartPricing(),
+    };
+  },
 
-  addToCart: (body: any) =>
-    callApi('/cart/items', { method: 'POST', body: JSON.stringify(body) }, () => {
-      const allProds = mergeProductsWithLocalStore(DEMO_PRODUCTS);
-      const prod = allProds.find((p) => p.id === body.productId) || allProds[0] || DEMO_PRODUCTS[0];
-      const basePrice = Number(prod.basePrice ?? prod.price ?? 250);
+  addToCart: async (body: any) => {
+    const allProds = await ensureCloudCatalogLoaded();
+    const prod = allProds.find((p) => p.id === body.productId) || allProds[0] || DEMO_PRODUCTS[0];
+    const basePrice = Number(prod.basePrice ?? prod.price ?? 250);
 
-      const matchedVariant =
-        prod.variants?.find((v: any) => v.id === body.variantId) ||
-        prod.variants?.[0];
-      const weight = Number(matchedVariant?.weightGrams) || (matchedVariant?.label?.includes('1kg') ? 1000 : 500);
-      const calculatedPrice = weight === 1000 ? basePrice : Math.max(1, Math.round(basePrice * (weight / 1000)));
+    const matchedVariant =
+      prod.variants?.find((v: any) => v.id === body.variantId) ||
+      prod.variants?.[0];
+    const weight = Number(matchedVariant?.weightGrams) || (matchedVariant?.label?.includes('1kg') ? 1000 : 500);
+    const calculatedPrice = weight === 1000 ? basePrice : Math.max(1, Math.round(basePrice * (weight / 1000)));
 
-      const variant = {
-        ...(matchedVariant || {}),
-        id: body.variantId || matchedVariant?.id || 'var_default',
+    const variant = {
+      ...(matchedVariant || {}),
+      id: body.variantId || matchedVariant?.id || 'var_default',
+      productId: prod.id,
+      label: matchedVariant?.label || (weight === 1000 ? '1kg' : '500g'),
+      weightGrams: weight,
+      price: calculatedPrice,
+      inStock: true,
+    };
+
+    const cuttingOpt = body.cuttingOption || prod.cuttingOptions?.[0] || 'Curry Cut (Medium)';
+    const cleaningOpt = body.cleaningOption || prod.cleaningOptions?.[0] || 'Standard Clean';
+
+    const existingItem = liveCart.items.find(
+      (it: any) =>
+        it.productId === prod.id &&
+        it.variantId === variant.id &&
+        it.cuttingOption === cuttingOpt &&
+        it.cleaningOption === cleaningOpt
+    );
+
+    if (existingItem) {
+      existingItem.quantity = (existingItem.quantity || 1) + (body.quantity || 1);
+      existingItem.variant = variant;
+      existingItem.product = prod;
+    } else {
+      const newItem = {
+        id: 'citem_' + Date.now(),
         productId: prod.id,
-        label: matchedVariant?.label || (weight === 1000 ? '1kg' : '500g'),
-        weightGrams: weight,
-        price: calculatedPrice,
-        inStock: true,
+        variantId: variant.id,
+        variant: variant,
+        product: prod,
+        quantity: body.quantity || 1,
+        cuttingOption: cuttingOpt,
+        cleaningOption: cleaningOpt,
       };
+      liveCart.items.push(newItem);
+    }
 
-      const cuttingOpt = body.cuttingOption || prod.cuttingOptions?.[0] || 'Curry Cut (Medium)';
-      const cleaningOpt = body.cleaningOption || prod.cleaningOptions?.[0] || 'Standard Clean';
+    return {
+      success: true,
+      message: 'Added to cart',
+      data: updateLiveCartPricing(),
+    };
+  },
 
-      const existingItem = liveCart.items.find(
-        (it: any) =>
-          it.productId === prod.id &&
-          it.variantId === variant.id &&
-          it.cuttingOption === cuttingOpt &&
-          it.cleaningOption === cleaningOpt
-      );
-
-      if (existingItem) {
-        existingItem.quantity = (existingItem.quantity || 1) + (body.quantity || 1);
-        existingItem.variant = variant;
-        existingItem.product = prod;
+  updateCartItem: async (id: string, body: any) => {
+    const it = liveCart.items.find((i: any) => i.id === id);
+    if (it && body.quantity !== undefined) {
+      if (body.quantity <= 0) {
+        liveCart.items = liveCart.items.filter((i: any) => i.id !== id);
       } else {
-        const newItem = {
-          id: 'citem_' + Date.now(),
-          productId: prod.id,
-          variantId: variant.id,
-          variant: variant,
-          product: prod,
-          quantity: body.quantity || 1,
-          cuttingOption: cuttingOpt,
-          cleaningOption: cleaningOpt,
-        };
-        liveCart.items.push(newItem);
+        it.quantity = body.quantity;
       }
-      return updateLiveCartPricing();
-    }),
+    }
+    return {
+      success: true,
+      data: updateLiveCartPricing(),
+    };
+  },
 
-  updateCartItem: (id: string, body: any) =>
-    callApi('/cart/items/' + id, { method: 'PUT', body: JSON.stringify(body) }, () => {
-      const it = liveCart.items.find((i: any) => i.id === id);
-      if (it && body.quantity !== undefined) {
-        if (body.quantity <= 0) {
-          liveCart.items = liveCart.items.filter((i: any) => i.id !== id);
-        } else {
-          it.quantity = body.quantity;
-        }
-      }
-      return updateLiveCartPricing();
-    }),
-
-  removeCartItem: (id: string) =>
-    callApi('/cart/items/' + id, { method: 'DELETE' }, () => {
-      liveCart.items = (liveCart.items || []).filter(
-        (i: any) => i.id !== id && i.productId !== id && i.variantId !== id
-      );
-      return updateLiveCartPricing();
-    }),
+  removeCartItem: async (id: string) => {
+    liveCart.items = (liveCart.items || []).filter(
+      (i: any) => i.id !== id && i.productId !== id && i.variantId !== id
+    );
+    return {
+      success: true,
+      data: updateLiveCartPricing(),
+    };
+  },
 
   clearCart: async () => {
     liveCart.items = [];
     liveCart.discountAmount = 0;
+    liveCart.couponCode = null;
     const resData = updateLiveCartPricing();
     saveLiveCart();
     try {
@@ -1931,17 +2349,65 @@ export const api = {
     };
   },
 
-  applyCoupon: (code: string) =>
-    callApi('/cart/apply-coupon', { method: 'POST', body: JSON.stringify({ code }) }, () => {
-      liveCart.discountAmount = 20;
-      return updateLiveCartPricing();
-    }),
+  applyCoupon: async (code: string) => {
+    const normalized = (code || '').trim().toUpperCase();
+    let coupons: any[] = [];
+    try {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/Coupons?isActive=eq.true`, {
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) coupons = data;
+      }
+    } catch {}
 
-  removeCoupon: () =>
-    callApi('/cart/remove-coupon', { method: 'POST' }, () => {
-      liveCart.discountAmount = 0;
-      return updateLiveCartPricing();
-    }),
+    const matched = coupons.find((c: any) => (c.code || '').toUpperCase() === normalized);
+    if (coupons.length > 0 && !matched) {
+      throw new Error(`Invalid or expired coupon code "${normalized}"`);
+    }
+
+    const current = updateLiveCartPricing();
+    if (matched) {
+      const minVal = Number(matched.minOrderValue || 0);
+      if (current.subtotal < minVal) {
+        throw new Error(`Add ₹${Math.ceil(minVal - current.subtotal)} more to use coupon ${normalized} (Min order ₹${minVal})`);
+      }
+      let disc = 0;
+      if (matched.discountType === 'PERCENTAGE') {
+        disc = Math.round((current.subtotal * Number(matched.discountValue || 0)) / 100);
+        if (matched.maxDiscount && disc > Number(matched.maxDiscount)) {
+          disc = Number(matched.maxDiscount);
+        }
+      } else {
+        disc = Number(matched.discountValue || 0);
+      }
+      liveCart.couponCode = normalized;
+      liveCart.discountAmount = Math.min(current.subtotal, disc);
+    } else {
+      liveCart.couponCode = normalized;
+      liveCart.discountAmount = 20;
+    }
+
+    const updated = updateLiveCartPricing();
+    return {
+      success: true,
+      message: `Coupon ${normalized} applied! You saved ₹${liveCart.discountAmount}.`,
+      data: updated,
+    };
+  },
+
+  removeCoupon: async () => {
+    liveCart.couponCode = null;
+    liveCart.discountAmount = 0;
+    return {
+      success: true,
+      data: updateLiveCartPricing(),
+    };
+  },
 
   // Orders
   createOrder: async (body: any) => {
@@ -2308,16 +2774,28 @@ export const api = {
       deliveryTimeMinutes: 35,
     })),
 
-  getStoreSettings: () =>
-    callApi('/customer/settings', {}, () => ({
-      storeName: 'MEAT CORNER',
-      contactPhone: '+91 93607 61595',
-      contactEmail: 'mboopesh60@gmail.com',
-      address: '115/1 Main Street, Anna Nagar, Pallapalayam, Perundurai, Erode - 638116',
-      freeDeliveryAbove: 499,
-      baseDeliveryCharge: 30,
-      minOrderAmount: 150,
-    })),
+  getStoreSettings: async () => {
+    const supa = await fetchSupabaseStoreSettings();
+    if (supa?.settings) {
+      return { success: true, data: supa.settings };
+    }
+    return callApi('/customer/settings', {}, () => {
+      try {
+        const stored = localStorage.getItem('meat_corner_store_settings');
+        if (stored) return JSON.parse(stored);
+      } catch {}
+      return {
+        storeName: 'MEAT CORNER',
+        contactPhone: '+91 93607 61595',
+        contactEmail: 'mboopesh60@gmail.com',
+        address: '115/1 Main Street, Anna Nagar, Pallapalayam, Perundurai, Erode - 638116',
+        freeDeliveryAbove: 499,
+        baseDeliveryCharge: 30,
+        minOrderAmount: 150,
+        taxPercent: 5,
+      };
+    });
+  },
 
   createSupportTicket: (body: any) =>
     callApi('/customer/tickets', { method: 'POST', body: JSON.stringify(body) }, () => ({
@@ -3213,15 +3691,60 @@ export const api = {
       }
     ),
 
-  createAdminProduct: (body: any) => {
+  createAdminProduct: async (body: any) => {
+    if (getCurrentUserRole() !== 'ADMIN') {
+      throw new Error('403 Forbidden: Administrator security clearance required.');
+    }
+    const now = new Date().toISOString();
     const id = body.id || 'prod_cut_' + Date.now();
     const basePrice = Number(body.basePrice || 250);
-    const slug = (body.name || 'chicken-cut')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)+/g, '') + '-' + Math.floor(100 + Math.random() * 900);
+    const slug =
+      (body.name || 'chicken-cut')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)+/g, '') +
+      '-' +
+      Math.floor(100 + Math.random() * 900);
 
-    const newProd = {
+    const variantsList =
+      Array.isArray(body.variants) && body.variants.length > 0
+        ? body.variants.map((v: any, idx: number) => ({
+            id: v.id && !String(v.id).includes('_new_') ? v.id : `var_${id}_${v.weightGrams || idx + 1}`,
+            productId: id,
+            label: v.label || '500g',
+            weightGrams: Number(v.weightGrams) || (v.label?.includes('1kg') ? 1000 : 500),
+            price: Number(v.price) || basePrice,
+            sku: v.sku || `MC-${id}-${v.weightGrams || idx + 1}`,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          }))
+        : [
+            {
+              id: `var_${id}_500g`,
+              productId: id,
+              label: '500g',
+              weightGrams: 500,
+              price: Math.max(1, Math.round(basePrice * 0.5)),
+              sku: `MC-${id}-500G`,
+              isActive: true,
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              id: `var_${id}_1kg`,
+              productId: id,
+              label: '1kg',
+              weightGrams: 1000,
+              price: basePrice,
+              sku: `MC-${id}-1KG`,
+              isActive: true,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ];
+
+    const newProd = syncProductVariantsWithBasePrice({
       id,
       slug,
       name: body.name,
@@ -3232,106 +3755,390 @@ export const api = {
       deliveryFee: body.deliveryFee !== undefined ? Number(body.deliveryFee) : 30,
       description: body.description || 'Fresh farm-raised chicken cut and packed hygienically.',
       shortDescription: body.shortDescription || '100% farm fresh chicken cut on order.',
-      images: body.images && body.images.length ? body.images : ['https://images.unsplash.com/photo-1587593810167-a84920ea0781?auto=format&fit=crop&w=800&q=80'],
+      images:
+        body.images && body.images.length
+          ? body.images
+          : ['https://images.unsplash.com/photo-1587593810167-a84920ea0781?auto=format&fit=crop&w=800&q=80'],
       isBestSeller: Boolean(body.isBestSeller),
       isTodaySpecial: Boolean(body.isTodaySpecial),
       isRecommended: Boolean(body.isRecommended),
       freshnessInfo: body.freshnessInfo || 'Fresh daily farm harvest, freshly cut, zero antibiotics.',
       cuttingOptions: body.cuttingOptions || ['Curry Cut (Small)', 'Curry Cut (Medium)', 'Large Biryani Cut'],
       cleaningOptions: body.cleaningOptions || ['Standard Clean & Washed', 'Extra Washed with Turmeric'],
-      variants: body.variants || [
-        { id: `var_${id}_500g`, productId: id, label: '500g', weightGrams: 500, price: Math.round(basePrice * 0.52), sku: `MC-${id}-500G`, isActive: true },
-        { id: `var_${id}_1kg`, productId: id, label: '1kg', weightGrams: 1000, price: basePrice, sku: `MC-${id}-1KG`, isActive: true }
-      ],
+      variants: variantsList,
       isActive: true,
       avgRating: 4.9,
       reviewCount: 1,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    // 1. Save to local storage cache so it persists permanently on live site
+    // 1. Update local & cloud caches immediately
     const custom = getCustomProducts();
     saveCustomProducts([newProd, ...custom.filter((p: any) => p.id !== id)]);
-
-    // 2. Unshift into in-memory store
+    saveCloudProductsCache([newProd, ...getCloudProductsCache().filter((p: any) => p.id !== id)]);
     DEMO_PRODUCTS.unshift(newProd);
 
-    // 3. Immediately broadcast to customer interfaces
-    broadcastCatalogEvent('PRODUCT_CREATED', { product: newProd, id });
+    // 2. Persist directly to Supabase Cloud DB so ALL customers/devices see it
+    try {
+      const supaHeaders = {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation',
+      };
+      const supaRow = {
+        id: newProd.id,
+        categoryId: newProd.categoryId,
+        name: newProd.name,
+        slug: newProd.slug,
+        description: newProd.description,
+        shortDescription: newProd.shortDescription,
+        images: newProd.images,
+        freshnessInfo: newProd.freshnessInfo,
+        cuttingOptions: newProd.cuttingOptions,
+        cleaningOptions: newProd.cleaningOptions,
+        basePrice: newProd.basePrice,
+        discountPercent: newProd.discountPercent,
+        isBestSeller: newProd.isBestSeller,
+        isTodaySpecial: newProd.isTodaySpecial,
+        isRecommended: newProd.isRecommended,
+        isActive: true,
+        avgRating: newProd.avgRating,
+        reviewCount: newProd.reviewCount,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const prodRes = await fetch(`${SUPABASE_URL}/rest/v1/Products`, {
+        method: 'POST',
+        headers: supaHeaders,
+        body: JSON.stringify(supaRow),
+      });
+      if (prodRes.ok) {
+        await fetch(`${SUPABASE_URL}/rest/v1/ProductVariants`, {
+          method: 'POST',
+          headers: supaHeaders,
+          body: JSON.stringify(newProd.variants),
+        });
+        await syncStoreSettingsToSupabase(
+          {},
+          {
+            [newProd.id]: {
+              gstPercent: newProd.gstPercent,
+              deliveryFee: newProd.deliveryFee,
+            },
+          }
+        );
+      }
+    } catch (err) {
+      console.warn('Could not sync new product to Supabase:', err);
+    }
 
-    // 4. Sync to API backend
-    return callApi('/admin/products', { method: 'POST', body: JSON.stringify(newProd) }, () => newProd);
+    // 3. Broadcast & best-effort backend sync
+    broadcastCatalogEvent('PRODUCT_CREATED', { product: newProd, id });
+    callApi('/admin/products', { method: 'POST', body: JSON.stringify(newProd) }, () => newProd).catch(() => {});
+
+    return {
+      success: true,
+      message: 'Chicken product created successfully',
+      data: newProd,
+    };
   },
 
-  updateAdminProduct: (id: string, body: any) => {
-    // 1. Update in local overrides cache so edits persist permanently
+  updateAdminProduct: async (id: string, body: any) => {
+    if (getCurrentUserRole() !== 'ADMIN') {
+      throw new Error('403 Forbidden: Administrator security clearance required.');
+    }
+    const now = new Date().toISOString();
+
+    // 1. Update local & cloud caches immediately
     const overrides = getProductOverrides();
-    overrides[id] = { ...(overrides[id] || {}), ...body, id, updatedAt: new Date().toISOString() };
+    overrides[id] = { ...(overrides[id] || {}), ...body, id, updatedAt: now };
     saveProductOverrides(overrides);
 
-    // 2. Also update in custom products if present
     const custom = getCustomProducts();
     const cIdx = custom.findIndex((p: any) => p.id === id);
     if (cIdx !== -1) {
-      custom[cIdx] = { ...custom[cIdx], ...body, id, updatedAt: new Date().toISOString() };
+      custom[cIdx] = syncProductVariantsWithBasePrice({ ...custom[cIdx], ...body, id, updatedAt: now });
       saveCustomProducts(custom);
     }
 
-    // 3. Update in DEMO_PRODUCTS
     const dIdx = DEMO_PRODUCTS.findIndex((p) => p.id === id);
     if (dIdx !== -1) {
-      DEMO_PRODUCTS[dIdx] = { ...DEMO_PRODUCTS[dIdx], ...body, id, updatedAt: new Date().toISOString() };
+      DEMO_PRODUCTS[dIdx] = syncProductVariantsWithBasePrice({ ...DEMO_PRODUCTS[dIdx], ...body, id, updatedAt: now });
     }
 
-    const merged = { ...body, id };
+    const existingCloud = getCloudProductsCache();
+    const baseExisting = existingCloud.find((p: any) => p.id === id) || DEMO_PRODUCTS.find((p) => p.id === id) || {};
+    const updatedProduct = syncProductVariantsWithBasePrice({ ...baseExisting, ...body, id, updatedAt: now });
+    saveCloudProductsCache(
+      existingCloud.some((p: any) => p.id === id)
+        ? existingCloud.map((p: any) => (p.id === id ? updatedProduct : p))
+        : [updatedProduct, ...existingCloud]
+    );
+    updateLiveCartPricing();
 
-    // 4. Immediately broadcast to customer interfaces
-    broadcastCatalogEvent('PRODUCT_UPDATED', { product: merged, id });
+    // 2. Persist directly to Supabase Cloud DB so ALL customers/devices see updated cost/details
+    try {
+      const supaHeaders = {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation',
+      };
+      const allowedCols = [
+        'categoryId',
+        'name',
+        'description',
+        'shortDescription',
+        'images',
+        'freshnessInfo',
+        'cuttingOptions',
+        'cleaningOptions',
+        'basePrice',
+        'discountPercent',
+        'isBestSeller',
+        'isTodaySpecial',
+        'isRecommended',
+        'isActive',
+      ];
+      const patchRow: Record<string, any> = { updatedAt: now };
+      for (const col of allowedCols) {
+        if (body[col] !== undefined) {
+          patchRow[col] = body[col];
+        }
+      }
 
-    return callApi('/admin/products/' + id, { method: 'PUT', body: JSON.stringify(body) }, () => merged);
+      const patchRes = await fetch(`${SUPABASE_URL}/rest/v1/Products?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: supaHeaders,
+        body: JSON.stringify(patchRow),
+      });
+      const patchData = patchRes.ok ? await patchRes.json() : null;
+
+      // If product did not exist in Supabase yet, insert it cleanly
+      if (patchRes.ok && Array.isArray(patchData) && patchData.length === 0) {
+        const slug =
+          (updatedProduct.name || 'chicken-cut')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/(^-|-$)+/g, '') +
+          '-' +
+          Math.floor(100 + Math.random() * 900);
+        await fetch(`${SUPABASE_URL}/rest/v1/Products`, {
+          method: 'POST',
+          headers: supaHeaders,
+          body: JSON.stringify({
+            id,
+            categoryId: updatedProduct.categoryId || 'cat_curry',
+            name: updatedProduct.name || 'Fresh Chicken Cut',
+            slug: updatedProduct.slug || slug,
+            description: updatedProduct.description || 'Fresh farm-raised chicken cut.',
+            shortDescription: updatedProduct.shortDescription || '100% farm fresh chicken.',
+            images: updatedProduct.images || ['https://images.unsplash.com/photo-1587593810167-a84920ea0781?auto=format&fit=crop&w=800&q=80'],
+            freshnessInfo: updatedProduct.freshnessInfo || 'Fresh daily farm harvest.',
+            cuttingOptions: updatedProduct.cuttingOptions || ['Curry Cut (Medium)'],
+            cleaningOptions: updatedProduct.cleaningOptions || ['Standard Clean & Washed'],
+            basePrice: Number(updatedProduct.basePrice || 250),
+            discountPercent: Number(updatedProduct.discountPercent || 0),
+            isBestSeller: Boolean(updatedProduct.isBestSeller),
+            isTodaySpecial: Boolean(updatedProduct.isTodaySpecial),
+            isRecommended: Boolean(updatedProduct.isRecommended),
+            isActive: true,
+            avgRating: Number(updatedProduct.avgRating || 4.8),
+            reviewCount: Number(updatedProduct.reviewCount || 12),
+            createdAt: updatedProduct.createdAt || now,
+            updatedAt: now,
+          }),
+        });
+      }
+
+      if (patchRes.ok) {
+        // Clear local override once Supabase confirms persistence so future cross-device edits stay fresh
+        const latestOv = getProductOverrides();
+        delete latestOv[id];
+        saveProductOverrides(latestOv);
+      }
+
+      // Sync variants prices in Supabase ProductVariants table
+      if (body.basePrice !== undefined || Array.isArray(body.variants)) {
+        const bp = Number(body.basePrice ?? updatedProduct.basePrice ?? 250);
+        const existingVarsRes = await fetch(
+          `${SUPABASE_URL}/rest/v1/ProductVariants?productId=eq.${encodeURIComponent(id)}&select=*`,
+          {
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+            },
+          }
+        );
+        const existingVars = existingVarsRes.ok ? await existingVarsRes.json() : [];
+        if (Array.isArray(existingVars) && existingVars.length > 0) {
+          await Promise.all(
+            existingVars.map((v: any) => {
+              const weight = Number(v.weightGrams) || (v.label?.includes('1kg') ? 1000 : 500);
+              const price = weight === 1000 ? bp : Math.max(1, Math.round(bp * (weight / 1000)));
+              return fetch(`${SUPABASE_URL}/rest/v1/ProductVariants?id=eq.${encodeURIComponent(v.id)}`, {
+                method: 'PATCH',
+                headers: supaHeaders,
+                body: JSON.stringify({ price, updatedAt: now }),
+              });
+            })
+          );
+        } else if (Array.isArray(updatedProduct.variants) && updatedProduct.variants.length > 0) {
+          await fetch(`${SUPABASE_URL}/rest/v1/ProductVariants`, {
+            method: 'POST',
+            headers: supaHeaders,
+            body: JSON.stringify(
+              updatedProduct.variants.map((v: any, idx: number) => ({
+                id: v.id || `var_${id}_${v.weightGrams || idx + 1}`,
+                productId: id,
+                label: v.label || '500g',
+                weightGrams: Number(v.weightGrams) || 500,
+                price: Number(v.price) || bp,
+                sku: v.sku || `MC-${id}-${v.weightGrams || idx + 1}`,
+                isActive: true,
+                createdAt: now,
+                updatedAt: now,
+              }))
+            ),
+          });
+        }
+      }
+
+      // Sync per-product GST & Delivery Fee to Supabase StoreSettings.paymentSettings.productMeta
+      if (body.gstPercent !== undefined || body.deliveryFee !== undefined) {
+        await syncStoreSettingsToSupabase(
+          {},
+          {
+            [id]: {
+              ...(body.gstPercent !== undefined ? { gstPercent: Number(body.gstPercent) } : {}),
+              ...(body.deliveryFee !== undefined ? { deliveryFee: Number(body.deliveryFee) } : {}),
+            },
+          }
+        );
+      }
+    } catch (err) {
+      console.warn('Could not sync updated product to Supabase:', err);
+    }
+
+    // 3. Immediately broadcast & best-effort backend sync
+    broadcastCatalogEvent('PRODUCT_UPDATED', { product: updatedProduct, id });
+    callApi('/admin/products/' + id, { method: 'PUT', body: JSON.stringify(body) }, () => updatedProduct).catch(() => {});
+
+    return {
+      success: true,
+      message: 'Product updated successfully',
+      data: updatedProduct,
+    };
   },
 
-  deleteAdminProduct: (id: string) => {
-    // 1. Mark as deleted in local storage
+  deleteAdminProduct: async (id: string) => {
+    if (getCurrentUserRole() !== 'ADMIN') {
+      throw new Error('403 Forbidden: Administrator security clearance required.');
+    }
+    const now = new Date().toISOString();
+
     const deleted = getDeletedProductIds();
     deleted.add(id);
     saveDeletedProductIds(deleted);
 
-    // 2. Remove from custom products
     const custom = getCustomProducts().filter((p: any) => p.id !== id);
     saveCustomProducts(custom);
 
-    // 3. Remove overrides
     const overrides = getProductOverrides();
     delete overrides[id];
     saveProductOverrides(overrides);
 
-    // 4. Update DEMO_PRODUCTS
+    saveCloudProductsCache(getCloudProductsCache().filter((p: any) => p.id !== id));
+
     const dIdx = DEMO_PRODUCTS.findIndex((p) => p.id === id);
     if (dIdx !== -1) {
       DEMO_PRODUCTS[dIdx].isActive = false;
     }
 
-    // 5. Immediately broadcast to customer interfaces
-    broadcastCatalogEvent('PRODUCT_DELETED', { productId: id });
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/Products?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ isActive: false, updatedAt: now }),
+      });
+    } catch (err) {
+      console.warn('Could not deactivate product in Supabase:', err);
+    }
 
-    return callApi('/admin/products/' + id, { method: 'DELETE' }, () => ({ success: true, message: 'Product deactivated' }));
+    broadcastCatalogEvent('PRODUCT_DELETED', { productId: id });
+    callApi('/admin/products/' + id, { method: 'DELETE' }, () => ({ success: true, message: 'Product deactivated' })).catch(() => {});
+
+    return { success: true, message: 'Product deactivated' };
   },
 
-  createAdminCategory: (body: any) =>
-    callApi('/admin/categories', { method: 'POST', body: JSON.stringify(body) }, () => {
-      const newCat = { id: 'cat_' + Date.now(), ...body };
-      DEMO_CATEGORIES.push(newCat);
-      broadcastCatalogEvent('CATEGORY_CREATED', { category: newCat });
-      return newCat;
-    }),
+  createAdminCategory: async (body: any) => {
+    if (getCurrentUserRole() !== 'ADMIN') {
+      throw new Error('403 Forbidden: Administrator security clearance required.');
+    }
+    const now = new Date().toISOString();
+    const id = 'cat_' + Date.now();
+    const slug = (body.name || 'chicken-category')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)+/g, '');
+    const newCat = {
+      id,
+      name: body.name,
+      slug,
+      description: body.description || 'Fresh chicken category cuts',
+      imageUrl: body.imageUrl || 'https://images.unsplash.com/photo-1587593810167-a84920ea0781?auto=format&fit=crop&w=600&q=80',
+      sortOrder: Number(body.sortOrder) || getCloudCategoriesCache().length + 1,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    DEMO_CATEGORIES.push(newCat);
+    saveCloudCategoriesCache([...getCloudCategoriesCache(), newCat]);
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/Categories`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(newCat),
+      });
+    } catch {}
+    broadcastCatalogEvent('CATEGORY_CREATED', { category: newCat });
+    callApi('/admin/categories', { method: 'POST', body: JSON.stringify(body) }, () => newCat).catch(() => {});
+    return { success: true, data: newCat };
+  },
 
-  updateAdminCategory: (id: string, body: any) =>
-    callApi('/admin/categories/' + id, { method: 'PUT', body: JSON.stringify(body) }, () => {
-      broadcastCatalogEvent('CATEGORY_UPDATED', { id, ...body });
-      return body;
-    }),
+  updateAdminCategory: async (id: string, body: any) => {
+    if (getCurrentUserRole() !== 'ADMIN') {
+      throw new Error('403 Forbidden: Administrator security clearance required.');
+    }
+    const now = new Date().toISOString();
+    const updatedCats = getCloudCategoriesCache().map((c: any) => (c.id === id ? { ...c, ...body, updatedAt: now } : c));
+    saveCloudCategoriesCache(updatedCats);
+    const updated = updatedCats.find((c: any) => c.id === id) || { id, ...body };
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/Categories?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ...body, updatedAt: now }),
+      });
+    } catch {}
+    broadcastCatalogEvent('CATEGORY_UPDATED', { id, ...body });
+    callApi('/admin/categories/' + id, { method: 'PUT', body: JSON.stringify(body) }, () => updated).catch(() => {});
+    return { success: true, data: updated };
+  },
 
   getAdminInventory: () =>
     callApi('/admin/inventory', {}, () =>
@@ -3654,8 +4461,22 @@ export const api = {
       return { success: true, id };
     }),
 
-  getAdminCoupons: () =>
-    callApi('/admin/coupons', {}, () => [
+  getAdminCoupons: async () => {
+    try {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/Coupons?select=*&order=createdAt.desc`, {
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          return { success: true, data };
+        }
+      }
+    } catch {}
+    return callApi('/admin/coupons', {}, () => [
       {
         id: 'coup_1',
         code: 'MEATFIRST20',
@@ -3686,28 +4507,73 @@ export const api = {
         isActive: true,
         usedCount: 0,
       },
-    ]),
+    ]);
+  },
 
-  createAdminCoupon: (body: any) =>
-    callApi('/admin/coupons', { method: 'POST', body: JSON.stringify(body) }, () => {
-      const newCoupon = {
-        id: 'coup_' + Date.now(),
-        isActive: true,
-        usedCount: 0,
-        ...body,
-      };
-      broadcastCatalogEvent('COUPON_CREATED', { coupon: newCoupon });
-      return newCoupon;
-    }),
+  createAdminCoupon: async (body: any) => {
+    if (getCurrentUserRole() !== 'ADMIN') {
+      throw new Error('403 Forbidden: Administrator security clearance required.');
+    }
+    const now = new Date().toISOString();
+    const newCoupon = {
+      id: 'coup_' + Date.now(),
+      code: (body.code || '').toUpperCase().trim(),
+      description: body.description || '',
+      discountType: body.discountType || 'FLAT',
+      discountValue: Number(body.discountValue || 0),
+      minOrderValue: Number(body.minOrderValue || 0),
+      maxDiscount: body.maxDiscount ? Number(body.maxDiscount) : null,
+      usageLimit: Number(body.usageLimit || 500),
+      usedCount: 0,
+      isActive: true,
+      startsAt: now,
+      expiresAt: new Date(Date.now() + 365 * 86400000).toISOString(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/Coupons`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(newCoupon),
+      });
+    } catch {}
+    broadcastCatalogEvent('COUPON_CREATED', { coupon: newCoupon });
+    callApi('/admin/coupons', { method: 'POST', body: JSON.stringify(body) }, () => newCoupon).catch(() => {});
+    return { success: true, data: newCoupon };
+  },
 
-  updateAdminCoupon: (id: string, body: any) =>
-    callApi('/admin/coupons/' + id, { method: 'PUT', body: JSON.stringify(body) }, () => {
-      broadcastCatalogEvent('COUPON_UPDATED', { id, ...body });
-      return body;
-    }),
+  updateAdminCoupon: async (id: string, body: any) => {
+    if (getCurrentUserRole() !== 'ADMIN') {
+      throw new Error('403 Forbidden: Administrator security clearance required.');
+    }
+    const now = new Date().toISOString();
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/Coupons?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ...body, updatedAt: now }),
+      });
+    } catch {}
+    broadcastCatalogEvent('COUPON_UPDATED', { id, ...body });
+    callApi('/admin/coupons/' + id, { method: 'PUT', body: JSON.stringify(body) }, () => body).catch(() => {});
+    return { success: true, data: { id, ...body } };
+  },
 
-  getAdminSettings: () =>
-    callApi('/admin/settings', {}, () => {
+  getAdminSettings: async () => {
+    const supa = await fetchSupabaseStoreSettings();
+    if (supa?.settings) {
+      return { success: true, data: supa.settings };
+    }
+    return callApi('/admin/settings', {}, () => {
       try {
         const stored = localStorage.getItem('meat_corner_store_settings');
         if (stored) return JSON.parse(stored);
@@ -3729,23 +4595,31 @@ export const api = {
           },
         ],
       };
-    }),
+    });
+  },
 
-  updateAdminSettings: (body: any) =>
-    callApi('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }, () => {
-      try {
-        const existing = JSON.parse(localStorage.getItem('meat_corner_store_settings') || '{}');
-        const updated = { ...existing, ...body, updatedAt: new Date().toISOString() };
-        localStorage.setItem('meat_corner_store_settings', JSON.stringify(updated));
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('meat_corner_settings_updated', { detail: updated }));
-        }
-        broadcastCatalogEvent('SETTINGS_UPDATED', { settings: updated });
-        return updated;
-      } catch {
-        return body;
-      }
-    }),
+  updateAdminSettings: async (body: any) => {
+    if (getCurrentUserRole() !== 'ADMIN') {
+      throw new Error('403 Forbidden: Administrator security clearance required.');
+    }
+    const now = new Date().toISOString();
+    let updated: any = { ...body, updatedAt: now };
+    try {
+      const existing = JSON.parse(localStorage.getItem('meat_corner_store_settings') || '{}');
+      updated = { ...existing, ...body, updatedAt: now };
+      localStorage.setItem('meat_corner_store_settings', JSON.stringify(updated));
+    } catch {}
+
+    await syncStoreSettingsToSupabase(body);
+    updateLiveCartPricing();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('meat_corner_settings_updated', { detail: updated }));
+    }
+    broadcastCatalogEvent('SETTINGS_UPDATED', { settings: updated });
+    callApi('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }, () => updated).catch(() => {});
+    return { success: true, data: updated };
+  },
 
   getAdminTickets: () =>
     callApi('/admin/tickets', {}, () => [

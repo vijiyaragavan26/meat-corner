@@ -28,6 +28,7 @@ export const HomePage: React.FC = () => {
   const { language, setLanguage, t } = useLanguage();
 
   const [categories, setCategories] = useState<Category[]>([]);
+  const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [bestsellers, setBestsellers] = useState<Product[]>([]);
   const [todayOffers, setTodayOffers] = useState<Product[]>([]);
   const [recommended, setRecommended] = useState<Product[]>([]);
@@ -36,15 +37,15 @@ export const HomePage: React.FC = () => {
   const loadHomeData = () => {
     Promise.all([
       api.getCategories(),
-      api.getProducts({ bestSeller: 'true' }),
-      api.getProducts({ todaySpecial: 'true' }),
-      api.getProducts({ recommended: 'true' })
+      api.getProducts()
     ])
-      .then(([catsRes, bestRes, specRes, recRes]) => {
-        if (catsRes && catsRes.success) setCategories(catsRes.data);
-        if (bestRes && bestRes.success) setBestsellers(bestRes.data);
-        if (specRes && specRes.success) setTodayOffers(specRes.data);
-        if (recRes && recRes.success) setRecommended(recRes.data);
+      .then(([catsRes, prodsRes]) => {
+        if (catsRes && catsRes.success) setCategories(catsRes.data || []);
+        const list: Product[] = (prodsRes && prodsRes.success ? prodsRes.data : Array.isArray(prodsRes) ? prodsRes : []) || [];
+        setAllProducts(list);
+        setBestsellers(list.filter((p) => p.isBestSeller));
+        setTodayOffers(list.filter((p) => p.isTodaySpecial));
+        setRecommended(list.filter((p) => p.isRecommended));
       })
       .catch((err) => console.error(err))
       .finally(() => setLoading(false));
@@ -396,6 +397,11 @@ export const HomePage: React.FC = () => {
                   alt={product.name}
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                 />
+                {product.discountPercent > 0 && (
+                  <span className="absolute top-3 right-3 bg-green-700 text-white text-[10px] font-bold px-2 py-1 rounded-full shadow">
+                    {product.discountPercent}% OFF
+                  </span>
+                )}
               </div>
 
               <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
@@ -426,6 +432,82 @@ export const HomePage: React.FC = () => {
           ))}
         </div>
       </section>
+
+      {/* 5B. All Fresh Chicken Cuts & Latest Additions */}
+      {allProducts.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between items-end mb-8">
+            <div>
+              <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-widest text-brand-700">
+                <Sparkles className="w-4 h-4 text-amber-500" />
+                <span>Live Farm Menu • {todayOffers.length > 0 ? `${todayOffers.length} Today's Specials` : 'Updated Daily'}</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black text-charcoal mt-1">All Fresh Chicken Cuts</h2>
+            </div>
+            <Link
+              to="/products"
+              className="text-xs sm:text-sm font-bold text-brand-700 hover:text-brand-800 flex items-center group"
+            >
+              <span>View Full Menu ({allProducts.length})</span>
+              <ChevronRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            {allProducts.slice(0, 8).map((product) => (
+              <div
+                key={`menu_${product.id}`}
+                onClick={() => navigate(`/products/${product.id}`)}
+                className="cursor-pointer group bg-white rounded-3xl overflow-hidden border border-gray-100 hover:border-brand-100 hover:shadow-xl transition-all flex flex-col"
+              >
+                <div className="relative h-44 overflow-hidden bg-gray-100">
+                  <img
+                    src={product.images?.[0] || 'https://images.unsplash.com/photo-1587593810167-a84920ea0781?auto=format&fit=crop&w=600&q=80'}
+                    alt={product.name}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  />
+                  {product.isTodaySpecial && (
+                    <span className="absolute top-3 left-3 bg-amber-600 text-white text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider shadow">
+                      Today's Special
+                    </span>
+                  )}
+                  {product.discountPercent > 0 && (
+                    <span className="absolute top-3 right-3 bg-green-700 text-white text-[10px] font-bold px-2 py-1 rounded-full shadow">
+                      {product.discountPercent}% OFF
+                    </span>
+                  )}
+                </div>
+
+                <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                  <div>
+                    <h3 className="font-bold text-base text-charcoal group-hover:text-brand-700 transition leading-snug line-clamp-1">
+                      {product.name}
+                    </h3>
+                    <p className="text-xs text-gray-500 mt-1 line-clamp-2 leading-relaxed">
+                      {product.shortDescription || product.description}
+                    </p>
+                  </div>
+
+                  <div className="pt-2 border-t border-gray-50 flex items-center justify-between">
+                    <div>
+                      <span className="text-xs text-gray-400 font-medium block">Price</span>
+                      <span className="text-xl font-black text-brand-700">₹{product.basePrice}/kg</span>
+                    </div>
+
+                    <button
+                      onClick={(e) => handleQuickAdd(product, e)}
+                      className="bg-brand-50 hover:bg-brand-700 text-brand-700 hover:text-white font-bold text-xs px-4 py-2.5 rounded-xl border border-brand-200 transition-all flex items-center space-x-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 6. Precision Butchery & Custom Cuts Explainer */}
       <section className="bg-gray-50 py-16 border-y border-gray-200/60">

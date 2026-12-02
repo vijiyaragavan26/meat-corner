@@ -39,9 +39,9 @@ export const ProductDetailPage: React.FC = () => {
   const [reviewRating, setReviewRating] = useState<number>(5);
   const [reviewSubmitted, setReviewSubmitted] = useState<boolean>(false);
 
-  const loadProduct = () => {
+  const loadProduct = (silent = false) => {
     if (!id) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     api.getProductById(id)
       .then((res) => {
         if (res.success) {
@@ -49,31 +49,39 @@ export const ProductDetailPage: React.FC = () => {
           setProduct(p);
           setRelated(p.related || []);
           if (p.variants && p.variants.length > 0) {
-            setSelectedVariant(p.variants[0]);
+            setSelectedVariant((prev) => {
+              if (prev) {
+                const match = p.variants.find((v: ProductVariant) => v.id === prev.id || v.label === prev.label);
+                if (match) return match;
+              }
+              return p.variants[0];
+            });
           }
           if (p.cuttingOptions && p.cuttingOptions.length > 0) {
             if (requestedCut) {
               if (!p.cuttingOptions.includes(requestedCut)) {
                 p.cuttingOptions = [requestedCut, ...p.cuttingOptions];
               }
-              setSelectedCut(requestedCut);
+              setSelectedCut((prev) => prev || requestedCut);
             } else {
-              setSelectedCut(p.cuttingOptions[0]);
+              setSelectedCut((prev) => (prev && p.cuttingOptions.includes(prev) ? prev : p.cuttingOptions[0]));
             }
           }
           if (p.cleaningOptions && p.cleaningOptions.length > 0) {
-            setSelectedClean(p.cleaningOptions[0]);
+            setSelectedClean((prev) => (prev && p.cleaningOptions.includes(prev) ? prev : p.cleaningOptions[0]));
           }
         }
       })
       .catch((err) => console.error(err))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!silent) setLoading(false);
+      });
   };
 
   useEffect(() => {
     loadProduct();
     const unsubscribe = subscribeToCatalogUpdates(() => {
-      loadProduct();
+      loadProduct(true);
     });
     return unsubscribe;
   }, [id]);
