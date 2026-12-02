@@ -8,7 +8,14 @@ interface AuthContextType {
   isLoading: boolean;
   login: (credentials: any) => Promise<User>;
   loginWithOtp: (identifier: string, otp: string) => Promise<User>;
-  sendOtp: (identifier: string) => Promise<{ success: boolean; message: string; otp?: string }>;
+  sendOtp: (identifier: string) => Promise<{
+    success: boolean;
+    message: string;
+    otp?: string;
+    emailSent?: boolean;
+    maskedEmail?: string | null;
+    isPhoneInput?: boolean;
+  }>;
   resetPassword: (identifier: string, newPassword: string, otp?: string) => Promise<any>;
   register: (data: any) => Promise<User>;
   logout: () => void;
@@ -121,7 +128,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [token]);
 
   const login = async (credentials: any) => {
-    const res = await api.login(credentials);
+    const res: any = await api.login(credentials);
     if (res.success && res.data.token) {
       localStorage.setItem('meat_corner_token', res.data.token);
       localStorage.setItem('meat_corner_user', JSON.stringify(res.data.user));
@@ -133,7 +140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const loginWithOtp = async (identifier: string, otp: string) => {
-    const res = await api.verifyOtp({ identifier, otp });
+    const res: any = await api.verifyOtp({ identifier, otp });
     if (res.success && res.data.token) {
       localStorage.setItem('meat_corner_token', res.data.token);
       localStorage.setItem('meat_corner_user', JSON.stringify(res.data.user));
@@ -145,17 +152,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const sendOtp = async (identifier: string) => {
-    const res = await api.sendOtp({ identifier });
-    return res.data || { success: true, message: 'OTP sent' };
+    const res: any = await api.sendOtp({ identifier });
+    return res.data || res || { success: true, message: 'OTP sent' };
   };
 
   const resetPassword = async (identifier: string, newPassword: string, otp?: string) => {
-    const res = await api.resetPassword({ identifier, newPassword, otp });
+    const res: any = await api.resetPassword({ identifier, newPassword, otp });
     return res;
   };
 
   const register = async (data: any) => {
-    const res = await api.register(data);
+    const res: any = await api.register(data);
     if (res.success && res.data.token) {
       localStorage.setItem('meat_corner_token', res.data.token);
       localStorage.setItem('meat_corner_user', JSON.stringify(res.data.user));

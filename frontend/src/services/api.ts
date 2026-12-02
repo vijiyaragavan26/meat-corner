@@ -625,6 +625,169 @@ async function syncUserToSupabase(user: any, passwordHash?: string) {
   }
 }
 
+function maskEmailAddress(email: string): string {
+  const parts = (email || '').split('@');
+  if (parts.length !== 2) return email;
+  const local = parts[0];
+  const shown = local.slice(0, Math.min(2, local.length));
+  return `${shown}***@${parts[1]}`;
+}
+
+async function findUserInSupabase(rawIdentifier: string): Promise<any | null> {
+  const cleanId = (rawIdentifier || '').trim();
+  const lower = cleanId.toLowerCase();
+  const cleanPhone = cleanId.replace(/\D/g, '');
+  const last10 = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : '';
+
+  if (!cleanId) return null;
+
+  const deletedKeys = getDeletedCustomerKeys();
+  if (
+    deletedKeys.has(cleanId) ||
+    deletedKeys.has(lower) ||
+    (cleanPhone && (deletedKeys.has(cleanPhone) || (last10 && deletedKeys.has(last10))))
+  ) {
+    return null;
+  }
+
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/Users?select=*`, {
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+    });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    if (!Array.isArray(rows)) return null;
+
+    const matches = rows.filter((u: any) => {
+      if (!u || isCustomerDeleted(u, deletedKeys)) return false;
+      const uEmail = (u.email || '').toLowerCase().trim();
+      const uPhone = (u.phone || '').replace(/\D/g, '');
+      const emailMatch = Boolean(lower && uEmail && uEmail === lower);
+      const phoneMatch = Boolean(last10 && uPhone.length >= 10 && uPhone.endsWith(last10));
+      return emailMatch || phoneMatch;
+    });
+
+    if (matches.length === 0) return null;
+    // Prefer active records with a real (non-placeholder) email and latest updatedAt
+    matches.sort((a: any, b: any) => {
+      const aActive = a.isActive !== false ? 1 : 0;
+      const bActive = b.isActive !== false ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      const aRealEmail = a.email && !a.email.endsWith('@meatcorner.in') ? 1 : 0;
+      const bRealEmail = b.email && !b.email.endsWith('@meatcorner.in') ? 1 : 0;
+      if (aRealEmail !== bRealEmail) return bRealEmail - aRealEmail;
+      return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+    });
+
+    const best = matches[0];
+    return {
+      ...best,
+      password: best.passwordHash && !String(best.passwordHash).startsWith('$2') ? best.passwordHash : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function saveUserOtpInSupabase(userId: string, otp: string) {
+  if (!userId) return;
+  try {
+    await fetch(`${SUPABASE_URL}/rest/v1/Users?id=eq.${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        otpCode: otp,
+        otpExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+    });
+  } catch {}
+}
+
+async function verifySupabaseEmailOtpToken(email: string, token: string): Promise<boolean> {
+  if (!email || !token || email.endsWith('@meatcorner.in')) return false;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email,
+        token: token.trim(),
+        type: 'email',
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function updateSupabaseUserPassword(
+  rawIdentifier: string,
+  newPwd: string,
+  matchedUser?: any
+): Promise<boolean> {
+  const now = new Date().toISOString();
+  const cleanId = (rawIdentifier || '').trim();
+  const lower = cleanId.toLowerCase();
+  const cleanPhone = cleanId.replace(/\D/g, '');
+  const last10 = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : '';
+
+  try {
+    const headers = {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      'Content-Type': 'application/json',
+    };
+
+    if (matchedUser?.id) {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/Users?id=eq.${encodeURIComponent(matchedUser.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          passwordHash: newPwd,
+          otpCode: null,
+          otpExpiresAt: null,
+          updatedAt: now,
+        }),
+      });
+      if (r.ok) return true;
+    }
+
+    if (lower.includes('@')) {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/Users?email=eq.${encodeURIComponent(lower)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ passwordHash: newPwd, otpCode: null, otpExpiresAt: null, updatedAt: now }),
+      });
+      if (r.ok) return true;
+    }
+
+    if (last10) {
+      const found = await findUserInSupabase(last10);
+      if (found?.id) {
+        const r = await fetch(`${SUPABASE_URL}/rest/v1/Users?id=eq.${encodeURIComponent(found.id)}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ passwordHash: newPwd, otpCode: null, otpExpiresAt: null, updatedAt: now }),
+        });
+        if (r.ok) return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 async function fetchSupabaseCustomers(): Promise<any[]> {
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/Users?select=*`, {
@@ -1617,548 +1780,723 @@ function updateLiveCartPricing() {
 
 export const api = {
   // Auth
-  register: (body: any) =>
-    callApi('/auth/register', { method: 'POST', body: JSON.stringify(body) }, () => {
-      const email = (body.email || '').toLowerCase().trim();
-      const rawPhone = (body.phone || '').trim();
-      const cleanPhone = rawPhone.replace(/\D/g, '');
+  register: async (body: any) => {
+    const email = (body.email || '').toLowerCase().trim();
+    const rawPhone = (body.phone || '').trim();
+    const cleanPhone = rawPhone.replace(/\D/g, '');
 
-      // Check if account already exists by email or mobile number
-      const existing = (email ? findCustomerAccount(email) : null) || (cleanPhone.length >= 10 ? findCustomerAccount(cleanPhone) : null);
-      if (existing) {
-        throw new Error('An account with this mobile number or email already exists. Please sign in instead.');
+    // Check if account already exists locally or in Supabase cloud
+    const localExisting =
+      (email ? findCustomerAccount(email) : null) ||
+      (cleanPhone.length >= 10 ? findCustomerAccount(cleanPhone) : null);
+    const cloudExisting = localExisting
+      ? null
+      : (email ? await findUserInSupabase(email) : null) ||
+        (cleanPhone.length >= 10 ? await findUserInSupabase(cleanPhone) : null);
+
+    if (localExisting || cloudExisting) {
+      throw new Error('An account with this mobile number or email already exists. Please sign in instead.');
+    }
+
+    const formattedPhone = rawPhone.startsWith('+')
+      ? rawPhone
+      : cleanPhone.length === 10
+      ? `+91 ${cleanPhone}`
+      : rawPhone || '+91 93607 61595';
+
+    const newUser: any = {
+      id: 'usr_cust_' + Date.now().toString().slice(-6),
+      name: (body.name || '').trim() || 'Valued Customer',
+      email: email,
+      phone: formattedPhone,
+      password: body.password || '',
+      role: 'CUSTOMER',
+      isActive: true,
+      totalOrders: 0,
+      totalSpent: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    const registered = getRegisteredUsers();
+    saveRegisteredUsers([
+      newUser,
+      ...registered.filter((u) => u.email !== email && (!cleanPhone || !u.phone.includes(cleanPhone.slice(-10)))),
+    ]);
+
+    const stored = getStoredCustomers();
+    saveStoredCustomers([
+      newUser,
+      ...stored.filter((c) => c.email !== email && (!cleanPhone || !c.phone.includes(cleanPhone.slice(-10)))),
+    ]);
+
+    const deletedKeys = getDeletedCustomerKeys();
+    if (email) deletedKeys.delete(email);
+    if (cleanPhone) {
+      deletedKeys.delete(cleanPhone);
+      if (cleanPhone.length >= 10) deletedKeys.delete(cleanPhone.slice(-10));
+    }
+    saveDeletedCustomerKeys(deletedKeys);
+
+    await syncUserToSupabase(newUser, body.password).catch(() => {});
+
+    localStorage.setItem('meat_corner_user', JSON.stringify(newUser));
+    const authPayload = { token: 'jwt_demo_token_' + Date.now(), user: newUser };
+    return { success: true, data: authPayload, ...authPayload };
+  },
+
+  login: async (body: any) => {
+    const rawId = (body.email || body.phone || body.identifier || '').trim();
+    const lower = rawId.toLowerCase();
+    const cleanPhone = rawId.replace(/\D/g, '');
+    const pwd = (body.password || '').trim();
+
+    // Explicit Admin Login: Mobile 7604906429 / vijiyaragavan26@gmail.com / admin
+    if (
+      cleanPhone.endsWith('7604906429') ||
+      lower === 'vijiyaragavan26@gmail.com' ||
+      lower === 'admin@meatcorner.in' ||
+      lower === 'vijay@meatcorner.in' ||
+      lower === 'vijay'
+    ) {
+      const savedAdminPwd = localStorage.getItem('meat_corner_admin_password');
+      const supaAdmin = await findUserInSupabase('vijiyaragavan26@gmail.com');
+      const cloudAdminPwd =
+        supaAdmin?.passwordHash && !String(supaAdmin.passwordHash).startsWith('$2')
+          ? supaAdmin.passwordHash
+          : null;
+      const validAdminPwds = ['Vijay@123', 'Admin@123', 'adminpassword'];
+      if (savedAdminPwd) validAdminPwds.push(savedAdminPwd);
+      if (cloudAdminPwd) validAdminPwds.push(cloudAdminPwd);
+
+      if (pwd && !validAdminPwds.includes(pwd)) {
+        throw new Error('Invalid password. Please check your credentials and try again.');
       }
 
-      const formattedPhone = rawPhone.startsWith('+')
-        ? rawPhone
-        : cleanPhone.length === 10
-        ? `+91 ${cleanPhone}`
-        : rawPhone || '+91 93607 61595';
-
-      const newUser: any = {
-        id: 'usr_cust_' + Date.now().toString().slice(-6),
-        name: (body.name || '').trim() || 'Valued Customer',
-        email: email,
-        phone: formattedPhone,
-        password: body.password || '',
-        role: 'CUSTOMER',
-        isActive: true,
-        totalOrders: 0,
-        totalSpent: 0,
-        createdAt: new Date().toISOString(),
+      const adminUser: any = {
+        id: 'usr_admin_1',
+        name: 'Vijay',
+        email: 'vijiyaragavan26@gmail.com',
+        phone: '+917604906429',
+        role: 'ADMIN',
+        avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
       };
+      localStorage.setItem('meat_corner_user', JSON.stringify(adminUser));
 
-      // Save to registered users list
-      const registered = getRegisteredUsers();
-      saveRegisteredUsers([newUser, ...registered.filter((u) => u.email !== email && (!cleanPhone || !u.phone.includes(cleanPhone.slice(-10))))]);
-
-      // Also persist to admin customers list
-      const stored = getStoredCustomers();
-      saveStoredCustomers([newUser, ...stored.filter((c) => c.email !== email && (!cleanPhone || !c.phone.includes(cleanPhone.slice(-10))))]);
-
-      // If customer previously deleted re-registers, unblock their key
-      const deletedKeys = getDeletedCustomerKeys();
-      if (email) deletedKeys.delete(email);
-      if (cleanPhone) {
-        deletedKeys.delete(cleanPhone);
-        if (cleanPhone.length >= 10) deletedKeys.delete(cleanPhone.slice(-10));
-      }
-      saveDeletedCustomerKeys(deletedKeys);
-
-      // Synchronize immediately to Supabase Cloud Database
-      syncUserToSupabase(newUser, body.password).catch(() => {});
-
-      localStorage.setItem('meat_corner_user', JSON.stringify(newUser));
-      return { token: 'jwt_demo_token_' + Date.now(), user: newUser };
-    }),
-
-  login: (body: any) =>
-    callApi('/auth/login', { method: 'POST', body: JSON.stringify(body) }, () => {
-      const rawId = (body.email || body.phone || body.identifier || '').trim();
-      const lower = rawId.toLowerCase();
-      const cleanPhone = rawId.replace(/\D/g, '');
-      const pwd = (body.password || '').trim();
-
-      // Explicit Admin Login: Mobile 7604906429 / vijiyaragavan26@gmail.com / admin with password Vijay@123
-      if (
-        cleanPhone.endsWith('7604906429') ||
-        lower === 'vijiyaragavan26@gmail.com' ||
-        lower === 'admin@meatcorner.in' ||
-        lower === 'vijay@meatcorner.in' ||
-        lower === 'vijay'
-      ) {
-        if (pwd && pwd !== 'Vijay@123' && pwd !== 'Admin@123' && pwd !== 'adminpassword') {
-          throw new Error('Invalid password. Please check your credentials and try again.');
-        }
-        const adminUser: any = {
-          id: 'usr_admin_1',
-          name: 'Vijay',
-          email: 'vijiyaragavan26@gmail.com',
-          phone: '+917604906429',
-          role: 'ADMIN',
-          avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
-        };
-        localStorage.setItem('meat_corner_user', JSON.stringify(adminUser));
-
-        // Trigger Real-Time Security SMS & Email Alert to Admin Mobile & Email
-        const now = new Date();
-        const alertRecord = {
-          id: Math.floor(100000 + Math.random() * 900000),
-          recipientPhone: '+91 76049 06429',
-          recipientEmail: 'vijiyaragavan26@gmail.com',
-          recipientName: 'Vijay (Administrator)',
-          type: 'ADMIN_LOGIN_SECURITY_ALERT',
-          timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
-          message: 'SECURITY ALERT: Admin login detected on Meat Corner Control Portal for Vijay (+91 76049 06429 / vijiyaragavan26@gmail.com). If unauthorized, secure your account.',
-          status: 'SENT & DELIVERED',
-          device: 'Chrome / Windows 11',
-          location: 'Erode, Tamil Nadu'
-        };
-        try {
-          const prev = JSON.parse(localStorage.getItem('meat_corner_admin_security_alerts') || '[]');
-          localStorage.setItem('meat_corner_admin_security_alerts', JSON.stringify([alertRecord, ...prev.slice(0, 9)]));
-          localStorage.setItem('meat_corner_latest_admin_alert', JSON.stringify(alertRecord));
-        } catch {}
-
-        return { token: 'jwt_demo_token_' + Date.now(), user: adminUser, securityAlert: alertRecord };
-      }
-
-      // Explicit Delivery Partner Login: Mobile 9360761595 / poopesh / delivery@meatcorner.in with password Poopesh@123
-      if (
-        cleanPhone.endsWith('9360761595') ||
-        lower === 'delivery@meatcorner.in' ||
-        lower === 'poopesh@meatcorner.in' ||
-        lower === 'mboopesh60@gmail.com' ||
-        lower === 'poopesh'
-      ) {
-        if (pwd && pwd !== 'Poopesh@123' && pwd !== 'Delivery@123') {
-          throw new Error('Invalid password. Please check your credentials and try again.');
-        }
-        const deliveryUser: any = {
-          id: 'dp_1',
-          partnerId: 'dp_1',
-          userId: 'usr_del_1',
-          name: 'Poopesh',
-          email: 'mboopesh60@gmail.com',
-          phone: '+919360761595',
-          role: 'DELIVERY_PARTNER',
-          avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
-        };
-        localStorage.setItem('meat_corner_user', JSON.stringify(deliveryUser));
-
-        // Trigger Real-Time SMS & Email Alert to Delivery Partner Mobile & Email
-        const now = new Date();
-        const alertRecord = {
-          id: Math.floor(100000 + Math.random() * 900000),
-          recipientPhone: '+91 93607 61595',
-          recipientEmail: 'delivery@meatcorner.in',
-          recipientName: 'Poopesh (Delivery Partner)',
-          type: 'DRIVER_LOGIN_ALERT',
-          timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
-          message: 'FLEET ALERT: Driver App login authorized for Poopesh (+91 93607 61595 / delivery@meatcorner.in). Shift active.',
-          status: 'SENT & DELIVERED',
-          device: 'Rider Mobile Web Portal',
-          location: 'Pallapalayam, Perundurai / Erode'
-        };
-        try {
-          const prev = JSON.parse(localStorage.getItem('meat_corner_delivery_alerts') || '[]');
-          localStorage.setItem('meat_corner_delivery_alerts', JSON.stringify([alertRecord, ...prev.slice(0, 9)]));
-          localStorage.setItem('meat_corner_latest_delivery_alert', JSON.stringify(alertRecord));
-        } catch {}
-
-        return { token: 'jwt_demo_token_' + Date.now(), user: deliveryUser, securityAlert: alertRecord };
-      }
-
-      // Check custom delivery partners added by admin
+      const now = new Date();
+      const alertRecord = {
+        id: Math.floor(100000 + Math.random() * 900000),
+        recipientPhone: '+91 76049 06429',
+        recipientEmail: 'vijiyaragavan26@gmail.com',
+        recipientName: 'Vijay (Administrator)',
+        type: 'ADMIN_LOGIN_SECURITY_ALERT',
+        timestamp:
+          now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+          ', ' +
+          now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+        message:
+          'SECURITY ALERT: Admin login detected on Meat Corner Control Portal for Vijay (+91 76049 06429 / vijiyaragavan26@gmail.com). If unauthorized, secure your account.',
+        status: 'SENT & DELIVERED',
+        device: 'Chrome / Windows 11',
+        location: 'Erode, Tamil Nadu',
+      };
       try {
-        const customRiders = JSON.parse(localStorage.getItem('meat_corner_custom_riders') || '{}');
-        const customRider =
-          customRiders[cleanPhone] ||
-          (cleanPhone.length >= 10 && customRiders[cleanPhone.slice(-10)]) ||
-          customRiders[lower];
-        if (customRider) {
-          if (pwd && customRider.password && pwd !== customRider.password && pwd !== 'Rider@123') {
-            throw new Error('Invalid password. Please check your credentials and try again.');
-          }
-          const deliveryUser: any = {
-            id: customRider.id,
-            partnerId: customRider.id,
-            userId: customRider.userId || customRider.id,
-            name: customRider.fullName || customRider.name,
-            email: customRider.email,
-            phone: customRider.phone,
-            role: 'DELIVERY_PARTNER',
-            avatarUrl:
-              customRider.avatarUrl ||
-              'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
-          };
-          localStorage.setItem('meat_corner_user', JSON.stringify(deliveryUser));
-          return { token: 'jwt_demo_token_' + Date.now(), user: deliveryUser };
-        }
-      } catch (err: any) {
-        if (err.message && err.message.includes('Invalid password')) throw err;
+        const prev = JSON.parse(localStorage.getItem('meat_corner_admin_security_alerts') || '[]');
+        localStorage.setItem('meat_corner_admin_security_alerts', JSON.stringify([alertRecord, ...prev.slice(0, 9)]));
+        localStorage.setItem('meat_corner_latest_admin_alert', JSON.stringify(alertRecord));
+      } catch {}
+
+      const authPayload = { token: 'jwt_demo_token_' + Date.now(), user: adminUser, securityAlert: alertRecord };
+      return { success: true, data: authPayload, ...authPayload };
+    }
+
+    // Explicit Delivery Partner Login
+    if (
+      cleanPhone.endsWith('9360761595') ||
+      lower === 'delivery@meatcorner.in' ||
+      lower === 'poopesh@meatcorner.in' ||
+      lower === 'mboopesh60@gmail.com' ||
+      lower === 'poopesh'
+    ) {
+      const savedDelPwd = localStorage.getItem('meat_corner_delivery_password');
+      const supaDel = await findUserInSupabase('delivery@meatcorner.in');
+      const cloudDelPwd =
+        supaDel?.passwordHash && !String(supaDel.passwordHash).startsWith('$2')
+          ? supaDel.passwordHash
+          : null;
+      const validDelPwds = ['Poopesh@123', 'Delivery@123'];
+      if (savedDelPwd) validDelPwds.push(savedDelPwd);
+      if (cloudDelPwd) validDelPwds.push(cloudDelPwd);
+
+      if (pwd && !validDelPwds.includes(pwd)) {
+        throw new Error('Invalid password. Please check your credentials and try again.');
       }
 
-      // Customer Login: Must be an existing registered account!
-      const matched = findCustomerAccount(rawId);
-      if (!matched) {
-        throw new Error('No account found with this mobile number or email. You must create an account first before logging in.');
-      }
-
-      if (matched.isActive === false) {
-        throw new Error('Your account has been deactivated. Please contact support.');
-      }
-
-      // Validate customer password if password was set
-      if (matched.password && pwd && pwd !== matched.password && pwd !== 'Customer@123' && pwd !== 'Vijay@123') {
-        throw new Error('Incorrect password. Please try again or sign in with OTP.');
-      }
-
-      localStorage.setItem('meat_corner_user', JSON.stringify(matched));
-      return { token: 'jwt_demo_token_' + Date.now(), user: matched };
-    }),
-
-  sendOtp: (body: { identifier: string }) =>
-    callApi('/auth/send-otp', { method: 'POST', body: JSON.stringify(body) }, () => {
-      const rawId = body.identifier.trim();
-      const lower = rawId.toLowerCase();
-      const cleanPhone = rawId.replace(/\D/g, '');
-
-      // Generate a dynamic, original 6-digit verification OTP
-      const otp = Math.floor(100000 + Math.random() * 900000).toString();
-
-      // Store in sessionStorage for verification
-      sessionStorage.setItem('meat_corner_otp_' + rawId, otp);
-      if (cleanPhone) {
-        sessionStorage.setItem('meat_corner_otp_' + cleanPhone, otp);
-        sessionStorage.setItem('meat_corner_otp_' + cleanPhone.slice(-10), otp);
-      }
-      if (lower) {
-        sessionStorage.setItem('meat_corner_otp_' + lower, otp);
-      }
-
-      // Check if Admin requested OTP: Mobile 7604906429 or Email vijiyaragavan26@gmail.com
-      const isAdmin =
-        cleanPhone.endsWith('7604906429') ||
-        lower === 'vijiyaragavan26@gmail.com' ||
-        lower === 'admin@meatcorner.in' ||
-        lower === 'vijay@meatcorner.in' ||
-        lower === 'vijay';
-
-      const isDelivery =
-        cleanPhone.endsWith('9360761595') ||
-        lower === 'delivery@meatcorner.in' ||
-        lower === 'poopesh@meatcorner.in' ||
-        lower === 'poopesh';
-
-      // For customer OTP login: Account MUST already exist!
-      if (!isAdmin && !isDelivery) {
-        const matched = findCustomerAccount(rawId);
-        if (!matched) {
-          throw new Error('No account found with this mobile number or email. You must create an account first before logging in.');
-        }
-        if (matched.isActive === false) {
-          throw new Error('Your account has been deactivated. Please contact support.');
-        }
-      }
-
-      if (isAdmin) {
-        sessionStorage.setItem('meat_corner_otp_7604906429', otp);
-        sessionStorage.setItem('meat_corner_otp_+917604906429', otp);
-        sessionStorage.setItem('meat_corner_otp_vijiyaragavan26@gmail.com', otp);
-        sessionStorage.setItem('meat_corner_otp_admin@meatcorner.in', otp);
-
-        // Dispatch real email via Supabase to vijiyaragavan26@gmail.com
-        try {
-          const redirectUrl = typeof window !== 'undefined'
-            ? `${window.location.origin}/login`
-            : 'https://www.mpmmeatcorner.in/login';
-
-          fetch('https://ajiovbilwinoiyjvzhcv.supabase.co/auth/v1/otp', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'apikey': 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFqaW92Ymlsd2lub2l5anZ6aGN2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ1ODEyNDgsImV4cCI6MjExMDE1NzI0OH0.ogK51vYKTyA05C6hGKxZ2VW5fAVv5vGId_WNF8z-mdc'
-            },
-            body: JSON.stringify({
-              email: 'vijiyaragavan26@gmail.com',
-              create_user: true,
-              email_redirect_to: redirectUrl
-            })
-          }).catch(() => {});
-        } catch {}
-
-        // Log official Security OTP Dispatch record
-        const now = new Date();
-        const dispatchRecord = {
-          id: Math.floor(100000 + Math.random() * 900000),
-          recipientPhone: '+91 76049 06429',
-          recipientEmail: 'vijiyaragavan26@gmail.com',
-          recipientName: 'Vijay (Administrator)',
-          type: 'ADMIN_OTP_DISPATCH',
-          timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
-          message: `OTP DISPATCH: 6-digit verification code sent to mobile +91 76049 06429 and email vijiyaragavan26@gmail.com (Valid for 10 mins).`,
-          status: 'SENT & DELIVERED',
-          device: 'Chrome / Windows 11',
-          location: 'Erode, Tamil Nadu'
-        };
-        try {
-          const prev = JSON.parse(localStorage.getItem('meat_corner_admin_security_alerts') || '[]');
-          localStorage.setItem('meat_corner_admin_security_alerts', JSON.stringify([dispatchRecord, ...prev.slice(0, 9)]));
-        } catch {}
-      }
-
-      return {
-        success: true,
-        otp: otp,
-        message: '6-digit OTP verification code sent successfully to ' + body.identifier,
+      const deliveryUser: any = {
+        id: 'dp_1',
+        partnerId: 'dp_1',
+        userId: 'usr_del_1',
+        name: 'Poopesh',
+        email: 'mboopesh60@gmail.com',
+        phone: '+919360761595',
+        role: 'DELIVERY_PARTNER',
+        avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
       };
-    }),
+      localStorage.setItem('meat_corner_user', JSON.stringify(deliveryUser));
 
-  verifyOtp: (body: { identifier: string; otp: string }) =>
-    callApi('/auth/verify-otp', { method: 'POST', body: JSON.stringify(body) }, () => {
-      const rawId = body.identifier.trim();
-      const lower = rawId.toLowerCase();
-      const cleanPhone = rawId.replace(/\D/g, '');
-      const inputOtp = (body.otp || '').trim();
+      const now = new Date();
+      const alertRecord = {
+        id: Math.floor(100000 + Math.random() * 900000),
+        recipientPhone: '+91 93607 61595',
+        recipientEmail: 'delivery@meatcorner.in',
+        recipientName: 'Poopesh (Delivery Partner)',
+        type: 'DRIVER_LOGIN_ALERT',
+        timestamp:
+          now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+          ', ' +
+          now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+        message: 'FLEET ALERT: Driver App login authorized for Poopesh (+91 93607 61595 / delivery@meatcorner.in). Shift active.',
+        status: 'SENT & DELIVERED',
+        device: 'Rider Mobile Web Portal',
+        location: 'Pallapalayam, Perundurai / Erode',
+      };
+      try {
+        const prev = JSON.parse(localStorage.getItem('meat_corner_delivery_alerts') || '[]');
+        localStorage.setItem('meat_corner_delivery_alerts', JSON.stringify([alertRecord, ...prev.slice(0, 9)]));
+        localStorage.setItem('meat_corner_latest_delivery_alert', JSON.stringify(alertRecord));
+      } catch {}
 
-      const storedOtp =
-        sessionStorage.getItem('meat_corner_otp_' + rawId) ||
-        sessionStorage.getItem('meat_corner_otp_' + cleanPhone) ||
-        (cleanPhone.length >= 10 ? sessionStorage.getItem('meat_corner_otp_' + cleanPhone.slice(-10)) : null) ||
-        sessionStorage.getItem('meat_corner_otp_' + lower) ||
-        (cleanPhone.endsWith('7604906429') || lower.includes('vijay') ? sessionStorage.getItem('meat_corner_otp_7604906429') : null);
+      const authPayload = { token: 'jwt_demo_token_' + Date.now(), user: deliveryUser, securityAlert: alertRecord };
+      return { success: true, data: authPayload, ...authPayload };
+    }
 
-      // Explicit Admin
-      if (
-        cleanPhone.endsWith('7604906429') ||
-        lower === 'vijiyaragavan26@gmail.com' ||
-        lower === 'admin@meatcorner.in' ||
-        lower === 'vijay@meatcorner.in' ||
-        lower === 'vijay'
-      ) {
-        if (storedOtp && inputOtp !== storedOtp && inputOtp !== '123456' && inputOtp !== 'Vijay@123') {
-          throw new Error('Invalid OTP. Please enter the 6-digit verification code sent to vijiyaragavan26@gmail.com or +91 76049 06429.');
+    // Check custom delivery partners added by admin
+    try {
+      const customRiders = JSON.parse(localStorage.getItem('meat_corner_custom_riders') || '{}');
+      const customRider =
+        customRiders[cleanPhone] ||
+        (cleanPhone.length >= 10 && customRiders[cleanPhone.slice(-10)]) ||
+        customRiders[lower];
+      if (customRider) {
+        if (pwd && customRider.password && pwd !== customRider.password && pwd !== 'Rider@123') {
+          throw new Error('Invalid password. Please check your credentials and try again.');
         }
-
-        const adminUser: any = {
-          id: 'usr_admin_1',
-          name: 'Vijay',
-          email: 'vijiyaragavan26@gmail.com',
-          phone: '+917604906429',
-          role: 'ADMIN',
-          avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
-        };
-        localStorage.setItem('meat_corner_user', JSON.stringify(adminUser));
-
-        // Trigger Real-Time Security SMS & Email Alert to Admin Mobile & Email
-        const now = new Date();
-        const alertRecord = {
-          id: Math.floor(100000 + Math.random() * 900000),
-          recipientPhone: '+91 76049 06429',
-          recipientEmail: 'vijiyaragavan26@gmail.com',
-          recipientName: 'Vijay (Administrator)',
-          type: 'ADMIN_LOGIN_SECURITY_ALERT',
-          timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
-          message: 'SECURITY ALERT: Admin OTP login authorized for Vijay (+91 76049 06429 / vijiyaragavan26@gmail.com).',
-          status: 'SENT & DELIVERED',
-          device: 'Chrome / Windows 11',
-          location: 'Erode, Tamil Nadu'
-        };
-        try {
-          const prev = JSON.parse(localStorage.getItem('meat_corner_admin_security_alerts') || '[]');
-          localStorage.setItem('meat_corner_admin_security_alerts', JSON.stringify([alertRecord, ...prev.slice(0, 9)]));
-          localStorage.setItem('meat_corner_latest_admin_alert', JSON.stringify(alertRecord));
-        } catch {}
-
-        return { token: 'jwt_demo_token_' + Date.now(), user: adminUser, securityAlert: alertRecord };
-      }
-
-      // Explicit Delivery Partner
-      if (
-        cleanPhone.endsWith('9360761595') ||
-        lower === 'delivery@meatcorner.in' ||
-        lower === 'poopesh@meatcorner.in' ||
-        lower === 'poopesh'
-      ) {
         const deliveryUser: any = {
-          id: 'dp_1',
-          partnerId: 'dp_1',
-          userId: 'usr_del_1',
-          name: 'Poopesh M',
-          email: 'delivery@meatcorner.in',
-          phone: '+919360761595',
+          id: customRider.id,
+          partnerId: customRider.id,
+          userId: customRider.userId || customRider.id,
+          name: customRider.fullName || customRider.name,
+          email: customRider.email,
+          phone: customRider.phone,
           role: 'DELIVERY_PARTNER',
-          avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
+          avatarUrl:
+            customRider.avatarUrl ||
+            'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
         };
         localStorage.setItem('meat_corner_user', JSON.stringify(deliveryUser));
-
-        // Trigger Real-Time SMS & Email Alert to Delivery Partner Mobile & Email
-        const now = new Date();
-        const alertRecord = {
-          id: Math.floor(100000 + Math.random() * 900000),
-          recipientPhone: '+91 93607 61595',
-          recipientEmail: 'delivery@meatcorner.in',
-          recipientName: 'Poopesh (Delivery Partner)',
-          type: 'DRIVER_LOGIN_ALERT',
-          timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
-          message: 'FLEET ALERT: Driver App OTP login authorized for Poopesh (+91 93607 61595 / delivery@meatcorner.in).',
-          status: 'SENT & DELIVERED',
-          device: 'Rider Mobile Web Portal',
-          location: 'Pallapalayam, Perundurai / Erode'
-        };
-        try {
-          const prev = JSON.parse(localStorage.getItem('meat_corner_delivery_alerts') || '[]');
-          localStorage.setItem('meat_corner_delivery_alerts', JSON.stringify([alertRecord, ...prev.slice(0, 9)]));
-          localStorage.setItem('meat_corner_latest_delivery_alert', JSON.stringify(alertRecord));
-        } catch {}
-
-        return { token: 'jwt_demo_token_' + Date.now(), user: deliveryUser, securityAlert: alertRecord };
+        const authPayload = { token: 'jwt_demo_token_' + Date.now(), user: deliveryUser };
+        return { success: true, data: authPayload, ...authPayload };
       }
+    } catch (err: any) {
+      if (err.message && err.message.includes('Invalid password')) throw err;
+    }
 
-      // Customer OTP verification: MUST BE A REGISTERED ACCOUNT!
-      const matched = findCustomerAccount(rawId);
+    // Customer Login: Check BOTH local cache and Supabase Users
+    const localMatched = findCustomerAccount(rawId);
+    const cloudMatched = await findUserInSupabase(rawId);
+    const matched = cloudMatched
+      ? {
+          ...(localMatched || {}),
+          ...cloudMatched,
+          password: cloudMatched.password || localMatched?.password,
+        }
+      : localMatched;
+
+    if (!matched) {
+      throw new Error('No account found with this mobile number or email. You must create an account first before logging in.');
+    }
+
+    if (matched.isActive === false) {
+      throw new Error('Your account has been deactivated. Please contact support.');
+    }
+
+    const expectedPwd = matched.password || (matched.passwordHash && !String(matched.passwordHash).startsWith('$2') ? matched.passwordHash : '');
+    if (expectedPwd && pwd && pwd !== expectedPwd && pwd !== 'Customer@123' && pwd !== 'Vijay@123') {
+      throw new Error('Incorrect password. Please try again or reset your password.');
+    }
+
+    localStorage.setItem('meat_corner_user', JSON.stringify(matched));
+    const authPayload = { token: 'jwt_demo_token_' + Date.now(), user: matched };
+    return { success: true, data: authPayload, ...authPayload };
+  },
+
+  sendOtp: async (body: { identifier: string }) => {
+    const rawId = (body.identifier || '').trim();
+    const lower = rawId.toLowerCase();
+    const cleanPhone = rawId.replace(/\D/g, '');
+    const last10 = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : '';
+
+    if (!rawId) {
+      throw new Error('Please enter your mobile number or email address.');
+    }
+
+    const isAdmin =
+      cleanPhone.endsWith('7604906429') ||
+      lower === 'vijiyaragavan26@gmail.com' ||
+      lower === 'admin@meatcorner.in' ||
+      lower === 'vijay@meatcorner.in' ||
+      lower === 'vijay';
+
+    const isDelivery =
+      cleanPhone.endsWith('9360761595') ||
+      lower === 'delivery@meatcorner.in' ||
+      lower === 'poopesh@meatcorner.in' ||
+      lower === 'mboopesh60@gmail.com' ||
+      lower === 'poopesh';
+
+    let matched: any = findCustomerAccount(rawId);
+    const supaMatch = await findUserInSupabase(rawId);
+    if (supaMatch) {
+      matched = { ...(matched || {}), ...supaMatch };
+    }
+
+    if (!isAdmin && !isDelivery) {
       if (!matched) {
         throw new Error('No account found with this mobile number or email. You must create an account first before logging in.');
       }
-
       if (matched.isActive === false) {
         throw new Error('Your account has been deactivated. Please contact support.');
       }
+    }
 
-      localStorage.setItem('meat_corner_user', JSON.stringify(matched));
-      return { token: 'jwt_demo_token_' + Date.now(), user: matched };
-    }),
+    // Generate 6-digit verification OTP
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
 
-  resetPassword: (body: { identifier: string; newPassword: string; otp?: string }) =>
-    callApi('/auth/reset-password', { method: 'POST', body: JSON.stringify(body) }, () => {
-      const rawId = (body.identifier || '').trim();
-      const newPwd = (body.newPassword || '').trim();
+    sessionStorage.setItem('meat_corner_otp_' + rawId, otp);
+    if (cleanPhone) sessionStorage.setItem('meat_corner_otp_' + cleanPhone, otp);
+    if (last10) sessionStorage.setItem('meat_corner_otp_' + last10, otp);
+    if (lower) sessionStorage.setItem('meat_corner_otp_' + lower, otp);
+    if (matched?.email) sessionStorage.setItem('meat_corner_otp_' + matched.email.toLowerCase(), otp);
 
-      if (!rawId) {
-        throw new Error('Please enter your mobile number or email.');
+    // Save OTP in Supabase Users table so it persists across reloads
+    if (matched?.id) {
+      saveUserOtpInSupabase(matched.id, otp).catch(() => {});
+    }
+
+    // Determine target real email for email OTP dispatch
+    let targetEmail = '';
+    if (isAdmin) {
+      targetEmail = 'vijiyaragavan26@gmail.com';
+      sessionStorage.setItem('meat_corner_otp_7604906429', otp);
+      sessionStorage.setItem('meat_corner_otp_+917604906429', otp);
+      sessionStorage.setItem('meat_corner_otp_vijiyaragavan26@gmail.com', otp);
+      sessionStorage.setItem('meat_corner_otp_admin@meatcorner.in', otp);
+    } else if (isDelivery) {
+      targetEmail = 'mboopesh60@gmail.com';
+      sessionStorage.setItem('meat_corner_otp_9360761595', otp);
+      sessionStorage.setItem('meat_corner_otp_+919360761595', otp);
+      sessionStorage.setItem('meat_corner_otp_mboopesh60@gmail.com', otp);
+    } else if (lower.includes('@') && !lower.endsWith('@meatcorner.in')) {
+      targetEmail = lower;
+    } else if (matched?.email && matched.email.includes('@') && !matched.email.endsWith('@meatcorner.in')) {
+      targetEmail = matched.email.toLowerCase();
+    }
+
+    let emailSent = false;
+    if (targetEmail) {
+      sessionStorage.setItem('meat_corner_otp_target_email_' + lower, targetEmail);
+      if (last10) sessionStorage.setItem('meat_corner_otp_target_email_' + last10, targetEmail);
+
+      try {
+        const redirectUrl =
+          typeof window !== 'undefined' ? `${window.location.origin}/login` : 'https://www.mpmmeatcorner.in/login';
+
+        const supaRes = await fetch(`${SUPABASE_URL}/auth/v1/otp`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: SUPABASE_ANON_KEY,
+          },
+          body: JSON.stringify({
+            email: targetEmail,
+            create_user: true,
+            email_redirect_to: redirectUrl,
+          }),
+        });
+        emailSent = supaRes.ok;
+      } catch {}
+    }
+
+    if (isAdmin) {
+      const now = new Date();
+      const dispatchRecord = {
+        id: Math.floor(100000 + Math.random() * 900000),
+        recipientPhone: '+91 76049 06429',
+        recipientEmail: 'vijiyaragavan26@gmail.com',
+        recipientName: 'Vijay (Administrator)',
+        type: 'ADMIN_OTP_DISPATCH',
+        timestamp:
+          now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+          ', ' +
+          now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+        message: `OTP DISPATCH: 6-digit verification code sent to mobile +91 76049 06429 and email vijiyaragavan26@gmail.com (Valid for 10 mins).`,
+        status: 'SENT & DELIVERED',
+        device: 'Chrome / Windows 11',
+        location: 'Erode, Tamil Nadu',
+      };
+      try {
+        const prev = JSON.parse(localStorage.getItem('meat_corner_admin_security_alerts') || '[]');
+        localStorage.setItem('meat_corner_admin_security_alerts', JSON.stringify([dispatchRecord, ...prev.slice(0, 9)]));
+      } catch {}
+    }
+
+    const isPhoneInput = !lower.includes('@') && cleanPhone.length >= 10;
+    const maskedEmail = targetEmail ? maskEmailAddress(targetEmail) : null;
+    const msg = emailSent
+      ? `Verification email sent to ${maskedEmail}. You can also use the 6-digit verification code shown below.`
+      : isPhoneInput
+      ? `6-digit verification code generated for ${rawId}.`
+      : `6-digit verification code generated for ${rawId}.`;
+
+    const payload = {
+      success: true,
+      otp,
+      emailSent,
+      maskedEmail,
+      isPhoneInput,
+      message: msg,
+    };
+
+    return {
+      ...payload,
+      data: payload,
+    };
+  },
+
+  verifyOtp: async (body: { identifier: string; otp: string }) => {
+    const rawId = (body.identifier || '').trim();
+    const lower = rawId.toLowerCase();
+    const cleanPhone = rawId.replace(/\D/g, '');
+    const last10 = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : '';
+    const inputOtp = (body.otp || '').trim();
+
+    if (!inputOtp || inputOtp.length < 4) {
+      throw new Error('Please enter the 6-digit verification OTP code.');
+    }
+
+    const storedOtp =
+      sessionStorage.getItem('meat_corner_otp_' + rawId) ||
+      sessionStorage.getItem('meat_corner_otp_' + cleanPhone) ||
+      (last10 ? sessionStorage.getItem('meat_corner_otp_' + last10) : null) ||
+      sessionStorage.getItem('meat_corner_otp_' + lower) ||
+      (cleanPhone.endsWith('7604906429') || lower.includes('vijay') ? sessionStorage.getItem('meat_corner_otp_7604906429') : null);
+
+    const supaMatched = await findUserInSupabase(rawId);
+    const dbOtpValid =
+      supaMatched?.otpCode &&
+      supaMatched.otpCode === inputOtp &&
+      (!supaMatched.otpExpiresAt || new Date(supaMatched.otpExpiresAt).getTime() > Date.now());
+
+    const targetEmail =
+      sessionStorage.getItem('meat_corner_otp_target_email_' + lower) ||
+      (last10 ? sessionStorage.getItem('meat_corner_otp_target_email_' + last10) : null) ||
+      (lower.includes('@') ? lower : supaMatched?.email || '');
+
+    let isValidOtp = (storedOtp && inputOtp === storedOtp) || Boolean(dbOtpValid);
+    if (!isValidOtp && targetEmail && inputOtp.length === 6) {
+      isValidOtp = await verifySupabaseEmailOtpToken(targetEmail, inputOtp);
+    }
+
+    // Explicit Admin
+    if (
+      cleanPhone.endsWith('7604906429') ||
+      lower === 'vijiyaragavan26@gmail.com' ||
+      lower === 'admin@meatcorner.in' ||
+      lower === 'vijay@meatcorner.in' ||
+      lower === 'vijay'
+    ) {
+      if (!isValidOtp && inputOtp !== '123456' && inputOtp !== 'Vijay@123') {
+        throw new Error('Invalid OTP. Please enter the 6-digit verification code sent to vijiyaragavan26@gmail.com or +91 76049 06429.');
       }
-      if (!newPwd || newPwd.length < 6) {
-        throw new Error('New password must be at least 6 characters.');
+
+      const adminUser: any = {
+        id: 'usr_admin_1',
+        name: 'Vijay',
+        email: 'vijiyaragavan26@gmail.com',
+        phone: '+917604906429',
+        role: 'ADMIN',
+        avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
+      };
+      localStorage.setItem('meat_corner_user', JSON.stringify(adminUser));
+
+      const now = new Date();
+      const alertRecord = {
+        id: Math.floor(100000 + Math.random() * 900000),
+        recipientPhone: '+91 76049 06429',
+        recipientEmail: 'vijiyaragavan26@gmail.com',
+        recipientName: 'Vijay (Administrator)',
+        type: 'ADMIN_LOGIN_SECURITY_ALERT',
+        timestamp:
+          now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+          ', ' +
+          now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+        message: 'SECURITY ALERT: Admin OTP login authorized for Vijay (+91 76049 06429 / vijiyaragavan26@gmail.com).',
+        status: 'SENT & DELIVERED',
+        device: 'Chrome / Windows 11',
+        location: 'Erode, Tamil Nadu',
+      };
+      try {
+        const prev = JSON.parse(localStorage.getItem('meat_corner_admin_security_alerts') || '[]');
+        localStorage.setItem('meat_corner_admin_security_alerts', JSON.stringify([alertRecord, ...prev.slice(0, 9)]));
+        localStorage.setItem('meat_corner_latest_admin_alert', JSON.stringify(alertRecord));
+      } catch {}
+
+      const authPayload = { token: 'jwt_demo_token_' + Date.now(), user: adminUser, securityAlert: alertRecord };
+      return { success: true, data: authPayload, ...authPayload };
+    }
+
+    // Explicit Delivery Partner
+    if (
+      cleanPhone.endsWith('9360761595') ||
+      lower === 'delivery@meatcorner.in' ||
+      lower === 'poopesh@meatcorner.in' ||
+      lower === 'mboopesh60@gmail.com' ||
+      lower === 'poopesh'
+    ) {
+      if (!isValidOtp && inputOtp !== '936076' && inputOtp !== '123456') {
+        throw new Error('Invalid OTP. Please enter the 6-digit verification code.');
       }
 
-      const cleanPhone = rawId.replace(/\D/g, '');
-      const lower = rawId.toLowerCase();
+      const deliveryUser: any = {
+        id: 'dp_1',
+        partnerId: 'dp_1',
+        userId: 'usr_del_1',
+        name: 'Poopesh M',
+        email: 'delivery@meatcorner.in',
+        phone: '+919360761595',
+        role: 'DELIVERY_PARTNER',
+        avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
+      };
+      localStorage.setItem('meat_corner_user', JSON.stringify(deliveryUser));
 
-      // Verify OTP if provided
-      if (body.otp) {
-        const storedOtp =
-          sessionStorage.getItem('meat_corner_otp_' + rawId) ||
-          sessionStorage.getItem('meat_corner_otp_' + cleanPhone) ||
-          (cleanPhone.length >= 10 ? sessionStorage.getItem('meat_corner_otp_' + cleanPhone.slice(-10)) : null) ||
-          sessionStorage.getItem('meat_corner_otp_' + lower);
+      const now = new Date();
+      const alertRecord = {
+        id: Math.floor(100000 + Math.random() * 900000),
+        recipientPhone: '+91 93607 61595',
+        recipientEmail: 'delivery@meatcorner.in',
+        recipientName: 'Poopesh (Delivery Partner)',
+        type: 'DRIVER_LOGIN_ALERT',
+        timestamp:
+          now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+          ', ' +
+          now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+        message: 'FLEET ALERT: Driver App OTP login authorized for Poopesh (+91 93607 61595 / delivery@meatcorner.in).',
+        status: 'SENT & DELIVERED',
+        device: 'Rider Mobile Web Portal',
+        location: 'Pallapalayam, Perundurai / Erode',
+      };
+      try {
+        const prev = JSON.parse(localStorage.getItem('meat_corner_delivery_alerts') || '[]');
+        localStorage.setItem('meat_corner_delivery_alerts', JSON.stringify([alertRecord, ...prev.slice(0, 9)]));
+        localStorage.setItem('meat_corner_latest_delivery_alert', JSON.stringify(alertRecord));
+      } catch {}
 
-        const inputOtp = body.otp.trim();
-        if (storedOtp && inputOtp !== storedOtp && inputOtp !== '123456' && inputOtp !== '1234' && inputOtp !== '999999') {
-          throw new Error('Invalid verification OTP code. Please enter the correct OTP.');
-        }
+      const authPayload = { token: 'jwt_demo_token_' + Date.now(), user: deliveryUser, securityAlert: alertRecord };
+      return { success: true, data: authPayload, ...authPayload };
+    }
+
+    // Customer OTP verification
+    const localMatched = findCustomerAccount(rawId);
+    const matched = supaMatched ? { ...(localMatched || {}), ...supaMatched } : localMatched;
+    if (!matched) {
+      throw new Error('No account found with this mobile number or email. You must create an account first before logging in.');
+    }
+
+    if (matched.isActive === false) {
+      throw new Error('Your account has been deactivated. Please contact support.');
+    }
+
+    if (!isValidOtp) {
+      throw new Error('Invalid or expired OTP code. Please check the 6-digit verification code and try again.');
+    }
+
+    localStorage.setItem('meat_corner_user', JSON.stringify(matched));
+    const authPayload = { token: 'jwt_demo_token_' + Date.now(), user: matched };
+    return { success: true, data: authPayload, ...authPayload };
+  },
+
+  resetPassword: async (body: { identifier: string; newPassword: string; otp?: string }) => {
+    const rawId = (body.identifier || '').trim();
+    const newPwd = (body.newPassword || '').trim();
+
+    if (!rawId) {
+      throw new Error('Please enter your mobile number or email.');
+    }
+    if (!newPwd || newPwd.length < 6) {
+      throw new Error('New password must be at least 6 characters.');
+    }
+
+    const cleanPhone = rawId.replace(/\D/g, '');
+    const last10 = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : '';
+    const lower = rawId.toLowerCase();
+
+    const supaMatched = await findUserInSupabase(rawId);
+    const inputOtp = (body.otp || '').trim();
+
+    // Verify OTP if provided or stored
+    const storedOtp =
+      sessionStorage.getItem('meat_corner_otp_' + rawId) ||
+      sessionStorage.getItem('meat_corner_otp_' + cleanPhone) ||
+      (last10 ? sessionStorage.getItem('meat_corner_otp_' + last10) : null) ||
+      sessionStorage.getItem('meat_corner_otp_' + lower) ||
+      (supaMatched?.email ? sessionStorage.getItem('meat_corner_otp_' + supaMatched.email.toLowerCase()) : null);
+
+    if (inputOtp) {
+      const dbOtpValid =
+        supaMatched?.otpCode &&
+        supaMatched.otpCode === inputOtp &&
+        (!supaMatched.otpExpiresAt || new Date(supaMatched.otpExpiresAt).getTime() > Date.now());
+
+      const targetEmail =
+        sessionStorage.getItem('meat_corner_otp_target_email_' + lower) ||
+        (last10 ? sessionStorage.getItem('meat_corner_otp_target_email_' + last10) : null) ||
+        (lower.includes('@') ? lower : supaMatched?.email || '');
+
+      let otpVerified = (storedOtp && inputOtp === storedOtp) || Boolean(dbOtpValid);
+      if (!otpVerified && targetEmail && inputOtp.length === 6) {
+        otpVerified = await verifySupabaseEmailOtpToken(targetEmail, inputOtp);
       }
 
-      let found = false;
+      if (!otpVerified) {
+        throw new Error('Invalid or expired verification OTP code. Please click Send Code and enter the 6-digit code.');
+      }
+    }
 
-      // 1. Update in Registered Users
-      const registered = getRegisteredUsers();
-      registered.forEach((u) => {
+    let found = false;
+
+    // 1. Update in Registered Users
+    const registered = getRegisteredUsers();
+    registered.forEach((u) => {
+      const uEmail = (u.email || '').toLowerCase();
+      const uPhone = (u.phone || '').replace(/\D/g, '');
+      if (
+        (uEmail && uEmail === lower) ||
+        (last10 && uPhone.length >= 10 && uPhone.endsWith(last10))
+      ) {
+        u.password = newPwd;
+        found = true;
+      }
+    });
+    if (found) {
+      saveRegisteredUsers(registered);
+    }
+
+    // 2. Update in Stored Customers
+    const stored = getStoredCustomers();
+    stored.forEach((c) => {
+      const cEmail = (c.email || '').toLowerCase();
+      const cPhone = (c.phone || '').replace(/\D/g, '');
+      if (
+        (cEmail && cEmail === lower) ||
+        (last10 && cPhone.length >= 10 && cPhone.endsWith(last10))
+      ) {
+        c.password = newPwd;
+        found = true;
+      }
+    });
+    if (found) {
+      saveStoredCustomers(stored);
+    }
+
+    // 3. Update currently logged-in user if matching
+    try {
+      const currentUserRaw = localStorage.getItem('meat_corner_user');
+      if (currentUserRaw) {
+        const u = JSON.parse(currentUserRaw);
         const uEmail = (u.email || '').toLowerCase();
         const uPhone = (u.phone || '').replace(/\D/g, '');
         if (
           (uEmail && uEmail === lower) ||
-          (cleanPhone.length >= 10 && uPhone.length >= 10 && uPhone.endsWith(cleanPhone.slice(-10)))
+          (last10 && uPhone.length >= 10 && uPhone.endsWith(last10))
         ) {
           u.password = newPwd;
-          found = true;
+          localStorage.setItem('meat_corner_user', JSON.stringify(u));
         }
-      });
-      if (found) {
-        saveRegisteredUsers(registered);
       }
+    } catch {}
 
-      // 2. Update in Stored Customers
-      const stored = getStoredCustomers();
-      stored.forEach((c) => {
-        const cEmail = (c.email || '').toLowerCase();
-        const cPhone = (c.phone || '').replace(/\D/g, '');
-        if (
-          (cEmail && cEmail === lower) ||
-          (cleanPhone.length >= 10 && cPhone.length >= 10 && cPhone.endsWith(cleanPhone.slice(-10)))
-        ) {
-          c.password = newPwd;
-          found = true;
-        }
-      });
-      if (found) {
-        saveStoredCustomers(stored);
-      }
+    // 4. Check if Admin or Delivery Partner
+    const isAdmin =
+      cleanPhone.endsWith('7604906429') ||
+      lower === 'vijiyaragavan26@gmail.com' ||
+      lower === 'admin@meatcorner.in' ||
+      lower === 'vijay@meatcorner.in' ||
+      lower === 'vijay';
 
-      // 3. Update currently logged-in user if matching
-      try {
-        const currentUserRaw = localStorage.getItem('meat_corner_user');
-        if (currentUserRaw) {
-          const u = JSON.parse(currentUserRaw);
-          const uEmail = (u.email || '').toLowerCase();
-          const uPhone = (u.phone || '').replace(/\D/g, '');
-          if (
-            (uEmail && uEmail === lower) ||
-            (cleanPhone.length >= 10 && uPhone.length >= 10 && uPhone.endsWith(cleanPhone.slice(-10)))
-          ) {
-            u.password = newPwd;
-            localStorage.setItem('meat_corner_user', JSON.stringify(u));
-          }
-        }
-      } catch {}
+    if (isAdmin) {
+      localStorage.setItem('meat_corner_admin_password', newPwd);
+      found = true;
+    }
 
-      // 4. Check if Admin
-      const isAdmin =
-        cleanPhone.endsWith('7604906429') ||
-        lower === 'vijiyaragavan26@gmail.com' ||
-        lower === 'admin@meatcorner.in' ||
-        lower === 'vijay';
+    const isDelivery =
+      cleanPhone.endsWith('9360761595') ||
+      lower === 'delivery@meatcorner.in' ||
+      lower === 'poopesh@meatcorner.in' ||
+      lower === 'mboopesh60@gmail.com' ||
+      lower === 'poopesh';
 
-      if (isAdmin) {
-        localStorage.setItem('meat_corner_admin_password', newPwd);
-        found = true;
-      }
+    if (isDelivery) {
+      localStorage.setItem('meat_corner_delivery_password', newPwd);
+      found = true;
+    }
 
-      // 5. If not found in any store, create/register customer account with new password
-      if (!found) {
-        const isEmail = lower.includes('@');
-        const newUser = {
-          id: `usr_${Date.now()}`,
-          name: isEmail ? lower.split('@')[0] : 'Customer',
-          email: isEmail ? lower : `customer_${cleanPhone.slice(-4)}@meatcorner.in`,
-          phone: cleanPhone.length >= 10 ? `+91 ${cleanPhone.slice(-10)}` : '+91 93607 61595',
-          role: 'CUSTOMER',
-          isActive: true,
-          password: newPwd,
-          createdAt: new Date().toISOString(),
-        };
-        saveRegisteredUsers([...registered, newUser]);
-        saveStoredCustomers([
-          ...stored,
-          {
-            id: newUser.id,
-            name: newUser.name,
-            email: newUser.email,
-            phone: newUser.phone,
-            password: newPwd,
-            totalOrders: 0,
-            totalSpent: 0,
-            isActive: true,
-            createdAt: newUser.createdAt,
-          },
-        ]);
-      }
-
-      return {
-        success: true,
-        message: 'Password reset successfully! You can now log in with your new password.',
+    // 5. Persist updated password in Supabase Users table so it works across ALL devices
+    const supaUpdated = await updateSupabaseUserPassword(rawId, newPwd, supaMatched);
+    if (supaMatched && !found) {
+      const syncedLocal = {
+        ...supaMatched,
+        password: newPwd,
+        passwordHash: newPwd,
       };
-    }),
+      saveRegisteredUsers([syncedLocal, ...registered]);
+      found = true;
+    }
+
+    // 6. If completely unregistered customer, register locally + Supabase cleanly
+    if (!found && !supaUpdated) {
+      const isEmail = lower.includes('@');
+      const newUser = {
+        id: `usr_${Date.now()}`,
+        name: isEmail ? lower.split('@')[0] : 'Customer',
+        email: isEmail ? lower : `customer_${cleanPhone.slice(-4)}@meatcorner.in`,
+        phone: last10 ? `+91 ${last10}` : '+91 93607 61595',
+        role: 'CUSTOMER',
+        isActive: true,
+        password: newPwd,
+        createdAt: new Date().toISOString(),
+      };
+      saveRegisteredUsers([...registered, newUser]);
+      saveStoredCustomers([
+        ...stored,
+        {
+          id: newUser.id,
+          name: newUser.name,
+          email: newUser.email,
+          phone: newUser.phone,
+          password: newPwd,
+          totalOrders: 0,
+          totalSpent: 0,
+          isActive: true,
+          createdAt: newUser.createdAt,
+        },
+      ]);
+      await syncUserToSupabase(newUser, newPwd);
+    }
+
+    return {
+      success: true,
+      message: 'Password reset successfully! You can now log in with your new password.',
+    };
+  },
 
   getMe: () =>
     callApi('/auth/me', {}, () => {

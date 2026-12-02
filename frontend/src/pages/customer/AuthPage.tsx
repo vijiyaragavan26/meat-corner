@@ -60,6 +60,7 @@ export const AuthPage: React.FC = () => {
   const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotGeneratedOtp, setForgotGeneratedOtp] = useState<string | null>(null);
+  const [forgotEmailSentInfo, setForgotEmailSentInfo] = useState<string | null>(null);
   const [forgotCountdown, setForgotCountdown] = useState(0);
 
   // UI state
@@ -102,9 +103,17 @@ export const AuthPage: React.FC = () => {
       setIsOtpSent(true);
       if (res?.otp) {
         setGeneratedOtp(res.otp);
-        setOtp(res.otp);
+        if (!res?.emailSent) {
+          setOtp(res.otp);
+        }
       }
-      setSuccessMsg(`6-digit OTP verification code sent to ${cleanId}. Please check your SMS or Email.`);
+      if (res?.emailSent) {
+        setSuccessMsg(`6-digit OTP email sent to ${res.maskedEmail || cleanId}. Check your inbox or use the instant verification code below.`);
+      } else if (res?.isPhoneInput) {
+        setSuccessMsg(`SMS gateway is in offline mode — 6-digit verification code for ${cleanId} is shown below.${res?.maskedEmail ? ` (Linked email: ${res.maskedEmail})` : ''}`);
+      } else {
+        setSuccessMsg(`6-digit OTP verification code ready for ${cleanId}.`);
+      }
       setCountdown(30);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to send OTP. Please try again.');
@@ -116,6 +125,7 @@ export const AuthPage: React.FC = () => {
   const handleRequestForgotOtp = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
+    setForgotEmailSentInfo(null);
     const cleanId = forgotIdentifier.trim();
     if (!cleanId) {
       setErrorMsg('Please enter your mobile number or email address.');
@@ -129,7 +139,16 @@ export const AuthPage: React.FC = () => {
         setForgotGeneratedOtp(res.otp);
         setForgotOtp(res.otp);
       }
-      setSuccessMsg(`Verification code generated for ${cleanId}.`);
+      if (res?.emailSent) {
+        const emailTarget = res.maskedEmail || cleanId;
+        setForgotEmailSentInfo(`OTP email dispatched to ${emailTarget}. You can enter the email OTP or use the instant code below.`);
+        setSuccessMsg(`Verification email sent to ${emailTarget}.`);
+      } else if (res?.isPhoneInput) {
+        setForgotEmailSentInfo(`SMS delivery unavailable offline — use your instant 6-digit verification code below.${res?.maskedEmail ? ` Linked email: ${res.maskedEmail}` : ''}`);
+        setSuccessMsg(`Verification code generated for ${cleanId}.`);
+      } else {
+        setSuccessMsg(`Verification code generated for ${cleanId}.`);
+      }
       setForgotCountdown(30);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to send OTP.');
@@ -148,8 +167,8 @@ export const AuthPage: React.FC = () => {
       setErrorMsg('Please enter your mobile number or email.');
       return;
     }
-    if (forgotOtpSent && (!forgotOtp || forgotOtp.trim().length < 4)) {
-      setErrorMsg('Please enter the verification code.');
+    if (!forgotOtp || forgotOtp.trim().length < 4) {
+      setErrorMsg('Please click "Send Code" and enter the 6-digit verification code.');
       return;
     }
     if (!forgotNewPassword || forgotNewPassword.length < 6) {
@@ -304,6 +323,7 @@ export const AuthPage: React.FC = () => {
               type="button"
               onClick={() => {
                 setIsRegister(false);
+                setIsForgotPassword(false);
                 setErrorMsg(null);
                 setSuccessMsg(null);
               }}
@@ -319,6 +339,7 @@ export const AuthPage: React.FC = () => {
               type="button"
               onClick={() => {
                 setIsRegister(true);
+                setIsForgotPassword(false);
                 setErrorMsg(null);
                 setSuccessMsg(null);
               }}
@@ -343,11 +364,13 @@ export const AuthPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
+                    const sourceId = (isForgotPassword ? forgotIdentifier : identifier).trim();
+                    setIsForgotPassword(false);
                     setIsRegister(true);
-                    if (identifier.includes('@')) {
-                      setRegEmail(identifier.trim());
-                    } else if (identifier.replace(/\D/g, '').length >= 10) {
-                      setRegPhone(identifier.trim());
+                    if (sourceId.includes('@')) {
+                      setRegEmail(sourceId);
+                    } else if (sourceId.replace(/\D/g, '').length >= 10) {
+                      setRegPhone(sourceId);
                     }
                     setErrorMsg(null);
                   }}
@@ -420,6 +443,13 @@ export const AuthPage: React.FC = () => {
                     </button>
                   </div>
                 </div>
+
+                {forgotEmailSentInfo && (
+                  <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] font-semibold text-emerald-900 flex items-start space-x-2">
+                    <Mail className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>{forgotEmailSentInfo}</span>
+                  </div>
+                )}
 
                 {forgotGeneratedOtp && (
                   <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center justify-between">
